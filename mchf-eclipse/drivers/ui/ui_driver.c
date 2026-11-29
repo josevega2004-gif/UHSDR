@@ -656,6 +656,78 @@ float UiDriver_NavtexConfidence(void) { return navtex_confidence; }
 uint32_t UiDriver_NavtexChars(void) { return navtex_chars; }
 #endif
 
+#ifdef USE_HELL_PROCESSOR
+// The paper: one byte per received pixel column, bit 0 the top row.  Kept oldest first so the drawer can
+// paint the newest columns at the right hand end of the line.  There is no line structure in the mode -
+// no carriage return, no character boundary - so the drawer decides where the paper begins and ends and
+// this buffer only holds what it has room for.
+static uint8_t hell_page[HELL_PAGE_MAX];
+static volatile uint16_t hell_count;
+static volatile uint8_t hell_dirty;
+static volatile uint32_t hell_total;        // columns received, for the status line
+static volatile uint8_t hell_locked;
+static volatile float hell_confidence;
+static volatile int hell_period_q7;
+
+/* Called from the audio interrupt, and read by the display task through UiDriver_HellTake: the same
+ * producer/consumer arrangement the NAVX page uses, with the same race.  A column can be copied while it
+ * is being moved down the page, which costs one wrong column on the paper now and then; it cannot run
+ * past the buffer, because every index in these functions is bounded by HELL_PAGE_MAX and the count is
+ * only ever read or written as one whole value. */
+void UiDriver_HellPutColumn(uint8_t bits)
+{
+    if (hell_count < HELL_PAGE_MAX)
+    {
+        hell_page[hell_count++] = bits;
+    }
+    else
+    {
+        // The paper is full: drop the oldest column rather than stop collecting.  A drawer that showed
+        // the whole take would need a buffer sized for the take; this one shows one line and scrolls.
+        memmove(hell_page, hell_page + 1, HELL_PAGE_MAX - 1);
+        hell_page[HELL_PAGE_MAX - 1] = bits;
+    }
+    hell_total++;
+    hell_dirty = 1;
+}
+
+void UiDriver_HellClear(void)
+{
+    hell_count = 0;
+    hell_total = 0;
+    hell_dirty = 0;
+}
+
+uint16_t UiDriver_HellTake(uint8_t* out, uint16_t max)
+{
+    uint16_t n = hell_count;
+    if (n > max)
+    {
+        n = max;                            // the newest n columns, which is the part on the screen
+    }
+    if (n)
+    {
+        memcpy(out, hell_page + (hell_count - n), n);
+    }
+    hell_dirty = 0;
+    return n;
+}
+
+uint8_t UiDriver_HellDirty(void) { return hell_dirty; }
+
+void UiDriver_HellStatus(uint8_t locked, float confidence, int period_q7)
+{
+    hell_locked = locked;
+    hell_confidence = confidence;
+    hell_period_q7 = period_q7;
+}
+
+uint8_t UiDriver_HellLocked(void) { return hell_locked; }
+float UiDriver_HellConfidence(void) { return hell_confidence; }
+int UiDriver_HellPeriodQ7(void) { return hell_period_q7; }
+uint32_t UiDriver_HellColumns(void) { return hell_total; }
+#endif
+
 void UiDriver_TextMsgDisplay()
 {
     if (ui_txt_msg_update == true)
@@ -800,9 +872,10 @@ void UiDriver_SetDigitalMode(uint8_t new_digital_mode)
 		return;
 	}
 
-	if ((new_digital_mode < DigitalMode_RTTY) || (new_digital_mode >= DigitalMode_Num_Modes))
+	if ((new_digital_mode < DigitalMode_RTTY) || (new_digital_mode > DIGITAL_MODE_LAST))
 	{
-		// DigitalMode_None is the idle state, it never selects a modulation
+		// DigitalMode_None is the idle state, it never selects a modulation; neither does a mode whose
+		// receiver this build did not compile (see DIGITAL_MODE_LAST)
 		new_digital_mode = DigitalMode_RTTY;
 	}
 
@@ -1432,6 +1505,13 @@ void UiDriver_ModeSpecificDisplayClear(uint8_t dmod_mode, uint8_t digital_mode)
 			UiDriver_TextMsgClear();
 			UiSpectrum_InitCwSnapDisplay(false);
 			break;
+#ifdef USE_HELL_PROCESSOR
+		case DigitalMode_HELL:
+			// leaving HEL drops the paper: the rectangle it used becomes the waterfall again, and a
+			// page kept alive across the change would be repainted over the spectrum
+			UiDriver_HellClear();
+			break;
+#endif
 		default:
 			break;
 		}
@@ -1476,6 +1556,13 @@ void UiDriver_ModeSpecificDisplayPrepare(uint8_t dmod_mode, uint8_t digital_mode
 		    	UiSpectrum_InitCwSnapDisplay(true);
 		    }
 			break;
+#ifdef USE_HELL_PROCESSOR
+		case DigitalMode_HELL:
+			// a fresh sheet when the mode is entered: the receiver keeps its lock across a mode change,
+			// so the columns it had already produced would otherwise be painted over the new spectrum
+			UiDriver_HellClear();
+			break;
+#endif
 		default:
 			break;
 		}
@@ -3385,7 +3472,7 @@ void UiDriver_SelectBandMemory(uint16_t vfo_sel, uint8_t new_band_index)
 		// we need to mute here since changing bands may cause audible click/pops
 		RadioManagement_MuteTemporarilyRxAudio();
 
-		if ((new_digital_mode >= DigitalMode_RTTY) && (new_digital_mode < DigitalMode_Num_Modes))
+		if ((new_digital_mode >= DigitalMode_RTTY) && (new_digital_mode <= DIGITAL_MODE_LAST))
 		{
 			// the band memory remembers the digital mode used there, a memory which never used
 			// digital mode keeps the current selection
@@ -6949,7 +7036,7 @@ void UiAction_ChangeDigitalMode()
 {
 	// the mode box cycles through the digital modes, leaving digital mode is done with the mode button
 	uint8_t new_digital_mode = ts.digital_mode;
-	incr_wrap_uint8(&new_digital_mode,DigitalMode_RTTY,DigitalMode_BPSK);
+	incr_wrap_uint8(&new_digital_mode,DigitalMode_RTTY,DIGITAL_MODE_LAST);
 	UiDriver_SetDigitalMode(new_digital_mode);
 }
 

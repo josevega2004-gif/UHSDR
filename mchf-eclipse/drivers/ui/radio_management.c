@@ -307,6 +307,7 @@ const char* const digimodes[DigitalMode_Num_Modes] =
     [DigitalMode_RTTY] = "RTTY",
     [DigitalMode_BPSK] = "BPSK",
     [DigitalMode_NAVTEX] = "NAVX",
+    [DigitalMode_HELL]   = "HELL",
 };
 
 static void RadioManagement_SetCouplingForFrequency(uint32_t freq);
@@ -1214,9 +1215,9 @@ void RadioManagement_SetDemodMode(uint8_t new_mode)
 
     if (new_mode == DEMOD_DIGI)
     {
-        if ((ts.digital_mode < DigitalMode_RTTY) || (ts.digital_mode >= DigitalMode_Num_Modes))
+        if ((ts.digital_mode < DigitalMode_RTTY) || (ts.digital_mode > DIGITAL_MODE_LAST))
         {
-            // no (or an invalid) digital mode selected, use the first one
+            // no (or an invalid, or a not-compiled-in) digital mode selected, use the first one
             ts.digital_mode = DigitalMode_RTTY;
         }
         RadioManagement_ChangeCodec(ts.digital_mode,true);
@@ -1902,7 +1903,7 @@ void RadioManagement_ToggleVfoAB()
 
     // the band memory keeps the digital mode which was used on that VFO, a memory which never
     // used digital mode keeps the current selection (DigitalMode_None is only the idle state)
-    if ((stored_digital_mode >= DigitalMode_RTTY) && (stored_digital_mode < DigitalMode_Num_Modes))
+    if ((stored_digital_mode >= DigitalMode_RTTY) && (stored_digital_mode <= DIGITAL_MODE_LAST))
     {
         digitalModeDiffers = stored_digital_mode != ts.digital_mode;
         ts.digital_mode = stored_digital_mode;

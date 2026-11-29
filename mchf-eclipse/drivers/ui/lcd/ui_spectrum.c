@@ -27,6 +27,9 @@
 #include "audio_nr.h"
 #include "psk.h"
 #include "uhsdr_math.h"
+#ifdef USE_HELL_PROCESSOR
+#include "../../digi/hell_rx.h"   // relative, as in audio_driver.c: drivers/digi is not an include path
+#endif
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -310,6 +313,15 @@ static void UiSpectrum_UpdateSpectrumPixelParameters()
                 mode_marker[1] = PSK_OFFSET + psk_speeds[psk_ctrl_config.speed_idx].value / 2;
                 sd.marker_num = 2;
             	break;
+#ifdef USE_HELL_PROCESSOR
+            case DigitalMode_HELL:
+                // one marker, not a pair: Feld-Hell is on/off keyed, and what the receiver wants is the
+                // carrier on its own envelope filter, HELL_RX_TONE_HZ, which is also where the pixel
+                // clock is measured
+                mode_marker[0] = HELL_RX_TONE_HZ;
+                sd.marker_num = 1;
+                break;
+#endif
             default:
                 mode_marker[0] = 0;
                 sd.marker_num = 1;
@@ -1088,6 +1100,93 @@ void UiSpectrum_WaterfallClearData()
 }
 
 
+#ifdef USE_HELL_PROCESSOR
+/* The Hellschreiber paper, drawn in the rectangle the waterfall would have used.
+ *
+ * Hell has no characters, so there is nothing to hand to the text page: what the receiver produces is
+ * a column of seven keyed pixels every 8.16 ms and the only honest display is the raster itself.  The
+ * geometry is measured from the font rather than written down, for the reason the NAVX page states -
+ * a size guessed here is a size that disagrees with the board's layout - and one pixel of the raster
+ * becomes `v` screen pixels in both directions, `v` chosen so a glyph (5x7) is about as tall as a text
+ * line: at that scale the picture reads at the same size as the characters printed above it.
+ *
+ * The newest column sits at the right hand edge and the rest moves left as it ages, which is the paper
+ * feed.  The whole rectangle is rewritten on each visit - the same full-area write the waterfall was
+ * already doing, and the reason this page costs nothing that the waterfall did not.
+ */
+static void UiSpectrum_DrawHellPaper(void)
+{
+    uint8_t paper[HELL_PAGE_MAX];
+    char line[96];
+    const uint8_t font = ts.Layout->TextMsg_font;
+    const uint16_t char_h = UiLcdHy28_TextHeight(font);
+    uint16_t x, y, w, h, v, cols, shown, start;
+
+    if (!char_h)
+    {
+        return;
+    }
+    x = sd.Slayout->draw.x;
+    w = sd.Slayout->wfall.w;
+    if (sd.Slayout->wfall.h <= char_h)
+    {
+        return;                                        // no room for the status line and one raster row
+    }
+    y = (uint16_t)(sd.Slayout->wfall.y + char_h);    // the status line first, the paper below it
+    h = (uint16_t)(sd.Slayout->wfall.h - char_h);
+    if (w < 1 || h < HELL_RX_ROWS)
+    {
+        return;
+    }
+
+    v = (uint16_t)(char_h / HELL_RX_ROWS);
+    if (v > 3) v = 3;                                  // no bigger than three: a glyph becomes unreadable
+    while (v > 1 && (uint16_t)(v * HELL_RX_ROWS) > h) v--;
+    if ((uint16_t)(v * HELL_RX_ROWS) > h)
+    {
+        return;                                        // the rectangle cannot hold one raster row
+    }
+
+    cols = (uint16_t)(w / v);
+    if (cols > HELL_PAGE_MAX)
+    {
+        cols = HELL_PAGE_MAX;
+    }
+    shown = UiDriver_HellTake(paper, cols);
+    start = (uint16_t)(cols - shown);                  // newest column at the right edge of the paper
+
+    snprintf(line, sizeof(line), "HEL %s P%.2f c%lu%s",
+             UiDriver_HellLocked() ? "lock" : "find",
+             (double) UiDriver_HellPeriodQ7() / 128.0,
+             (unsigned long) UiDriver_HellColumns(),
+             UiDriver_HellLocked() ? "" : ".");
+    if (!UiDriver_HellLocked())
+    {
+        snprintf(line + strlen(line), sizeof(line) - strlen(line), " %.2f",
+                 (double) UiDriver_HellConfidence());
+    }
+    UiLcdHy28_PrintText(x, sd.Slayout->wfall.y, line, Yellow, Black, font);
+
+    UiLcdHy28_BulkPixel_OpenWrite(x, w, y, h);
+    for (uint16_t row = 0; row < h; row++)
+    {
+        const uint16_t px_row = (uint16_t)(row / v);          // which of the seven raster rows
+        const uint8_t mask = (px_row < HELL_RX_ROWS) ? (uint8_t)(1u << px_row) : 0u;
+        for (uint16_t col = 0; col < w; col++)
+        {
+            const uint16_t idx = (uint16_t)(col / v);         // which received column this is
+            ushort colour = Black;
+            if (mask && idx >= start && (idx - start) < shown && (paper[idx - start] & mask))
+            {
+                colour = White;
+            }
+            UiLcdHy28_BulkPixel_Put(colour);
+        }
+    }
+    UiLcdHy28_BulkPixel_CloseWrite();
+}
+#endif
+
 #ifdef USE_NAVTEX
 /* The NAVTEX text page, drawn in the rectangle the waterfall would have used.
  *
@@ -1560,6 +1659,15 @@ static void UiSpectrum_RedrawSpectrum()
 
     		if(sd.RedrawType&Redraw_WATERFALL)
     		{
+#ifdef USE_HELL_PROCESSOR
+			// HEL takes the waterfall's space for its paper, the same trade NAVX makes: the
+			// screen has room for one of them here, and a Hell operator needs the picture.
+			if (is_demod_hell())
+			{
+				UiSpectrum_DrawHellPaper();
+			}
+			else
+#endif
 #ifdef USE_NAVTEX
     			// NAVX takes the waterfall's space: the text page is what a NAVTEX operator needs, the
     			// waterfall is what everyone else needs, and the screen has room for one of them here.

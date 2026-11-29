@@ -1783,15 +1783,18 @@ static int hell_stream(void)
            "clock rows are where searching pays, and the tune rows where the narrower envelope costs.\n");
     printf("\nThe row that shows the defect is `clean`: 4.9 %% of pixels wrong and only 4 of 30 glyph\n"
            "cells exact, while clk +1 %% - where the transmitter's period lands exactly on a grid point\n"
-           "- gives 3.5 %% and 30 of 30.  The truth is 97.959 samples; the grid offers 97.9375 and\n"
-           "98.0625 and the winner is nearer 98.1, so a few hundredths of a sample per pixel accumulates\n"
-           "into two whole pixels of slip over a line.  In a raster mode that is a seam, not a slip: the\n"
-           "picture is right until it isn't, and the cells that straddle a seam are the ones lost.  The\n"
-           "fix is finer resolution (HELL_PERIOD_STEP down to 4 buys 1/32 of a sample at 193 candidates,\n"
-           "2.9 KB per receiver, about 200 ops per sample) or tracking the clock after lock.  This is the\n"
-           "same wall SITOR-B met from the other direction, where a 1.5 %% rate error is two integer steps\n"
-           "and cannot be followed at all - and both point at the same component: a clock that is\n"
-           "measured and held as a fraction, not chosen from a list of whole samples.\n");
+           "- gives 3.5 %% and 30 of 30.  The truth is 97.959 samples; the grid runs in eighths and offers\n"
+           "97.875 and 98.000, and takes 98.000 (the row's pix ms of 8.17 is 12544/128), so a few\n"
+           "hundredths of a sample per pixel accumulates into two whole pixels of slip over a line.  In a\n"
+           "raster mode that is a seam, not a slip: the picture is right until it isn't, and the cells\n"
+           "that straddle a seam are the ones lost.  Finer resolution was tried and is worse:\n"
+           "HELL_PERIOD_STEP 8 (129 candidates, 8,656 bytes) gives 6.3 %% on clean and 14.0 %% on\n"
+           "clk +1 %%, and step 4 (257 candidates, 16,848 bytes) gives 17.8 %% and 16.8 %% - both fail\n"
+           "the assertions below, because more candidates means more rivals the deciding block cannot\n"
+           "separate.  The fix is tracking the clock after lock, not choosing it from a finer list.  This\n"
+           "is the same wall SITOR-B met from the other direction, where a 1.5 %% rate error is two\n"
+           "integer steps and cannot be followed at all - and both point at the same component: a clock\n"
+           "that is measured and held as a fraction and nudged every pixel, not picked from a list once.\n");
     hell_shift_limit = 2 * HELL_CELL;      // back to the reference's own range; see above
     printf("sizeof(HellRx) = %lu bytes (%.1f KB), %d candidate clocks from %.3f to %.3f samples.\n",
            (unsigned long)sizeof(HellRx), sizeof(HellRx) / 1024.0, HELL_N_PERIODS,

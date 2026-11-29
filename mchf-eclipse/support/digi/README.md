@@ -42,6 +42,31 @@ make -C support/digi fixture-check  # do fixtures/MANIFEST.md's numbers still de
                             # trimmed and the start is searched across one symbol
 ```
 
+## Which modem is where
+
+Three separate questions, and the tree has repeatedly confused them, so they get their own columns:
+**graded** (a table in this file and a CI step), **in the radio** (`files.mak` compiles it and a seam in
+`audio_driver.c` feeds it samples), **selectable** (an operator can reach it from the panel).  A modem can
+be any subset of the three: Hellschreiber was graded and compiled for the host but in none of the radio,
+and NAVX was in all three except the panel, because the three places that bound the digital-mode range
+still stopped at BPSK.
+
+| modem | graded | in the radio | selectable | note |
+|---|---|---|---|---|
+| RTTY, `drivers/audio/rtty.c` | yes: `rtty`, `rtty-long`, `rtty-shift`, `rtty-tune`, `rtty-ddk2` (live), `rtty-multipath`, `tx-check` | yes, `USE_RTTY_PROCESSOR` is on | `RTTY`, TX and RX | the only modem with an on-air graded case |
+| BPSK, `drivers/audio/psk.c` | **no** - the bench does not compile it | yes, always | `BPSK`, TX and RX | wired but ungraded: the radio itself is the only test |
+| SITOR-B / NAVTEX, `drivers/digi/sitor_rx.c` | yes: `navtex` (reference) and `sitor-stream` (this file) | yes, behind `USE_NAVTEX`, off by default | `NAVX` when built | RX only; RAM is the reason it is optional |
+| Hellschreiber, `drivers/digi/hell_rx.c` | yes: `hell` (reference) and `hell-stream` (this file) | yes, behind `USE_HELL_PROCESSOR`, off by default | `HELL` when built | RX only; no on-air capture, and the `clean` seam is pinned |
+| CW, `drivers/audio/cw/cw_decoder.c` | no - it needs six `ts.` members, `AudioFilter_Goertzel*` and `CwGen_CharacterIdFunc` before the bench can compile it | yes | every CW/AM/SAM receive | the dependency list is the size of the lift |
+| MFSK16, Olivia, WEFAX, `support/digi/{mfsk16,olivia,wefax}.c` | yes, including the floors over a shaped 2.5 kHz channel | no | no | whole-buffer APIs that take `(samples, n)`; wiring them needs the port each of NAVX and HELL got |
+| FT8, `drivers/digi/ft8_lib` | decoded on the host by `support/ft8` against real recordings | no | no | the RAM question is per board, not per mode |
+
+`DIGITAL_MODE_LAST` in `drivers/ui/radio_management.h` is what makes the last two columns agree: the menu
+row, the mode box, the EEPROM entry and the two band-memory validators all bound the digital mode range
+with it, and it names `NAVX` only when `USE_NAVTEX` is built and `HELL` only when `USE_HELL_PROCESSOR` is.
+With neither option the range is RTTY..BPSK, which is exactly what it was before, so the shipping image
+changes by a label and no RAM.
+
 ## The capture gate, `capture-check`
 
 A take is worth pinning only if the audio really holds the signal: two tones the modem's filters can
@@ -1281,8 +1306,9 @@ reference's own picture score, so the column that matters is the difference betw
 | tone +450 Hz | 22.8 % | 7 / 28 | 14.7 % | off tune costs both, the reference more slowly |
 | noise only | never locks (0.11) | - | - | the discriminator does not fire on nothing |
 
-`sizeof(HellRx)` is 904 bytes with 65 candidate clocks spanning 94 to 102 samples in eighths of a sample -
-against 28,296 bytes for the SITOR-B receiver's grid. Feld-Hell is cheap to hold and hard to lock.
+`sizeof(HellRx)` is 4,560 bytes with 65 candidate clocks spanning 94 to 102 samples in eighths of a
+sample (`HELL_PERIOD_STEP` is Q7, so 16 is one eighth) - against 28,296 bytes for the SITOR-B receiver's
+grid. Feld-Hell is cheap to hold and hard to lock.
 
 ### The three ways this receiver was wrong before it worked, all found by measurement
 
@@ -1314,22 +1340,49 @@ it rather than a threshold in the middle of a distribution.
 
 On the exact-nominal row the receiver reads 4.9 % of pixels wrong and 4 cells in 30 intact, while on
 `clk +1 %` - where the transmitter's period happens to land on a grid point - it reads 3.5 % and 30 of 30.
-The truth at 12 kHz is 97.959 samples; the grid offers 97.9375 and 98.0625 and picks something nearer 98.1.
-A few hundredths of a sample per pixel accumulate into two whole pixels over a line, and in a raster mode a
-clock error is a seam rather than a slip: the picture reads until the boundary walks across a glyph, and the
-cells that straddle it are the ones lost.
+The truth at 12 kHz is 97.959 samples; the grid runs in eighths and offers 97.875 and 98.000, and it
+takes 98.000 (the row's own `pix ms` of 8.17 is `HellRx_PeriodQ7()`/128/12, i.e. 12544 = 98.000).  A few
+hundredths of a sample per
+pixel accumulate into two whole pixels over a line, and in a raster mode a clock error is a seam rather
+than a slip: the picture reads until the boundary walks across a glyph, and the cells that straddle it
+are the ones lost.
 
-The fixes are finer resolution (`HELL_PERIOD_STEP` 4 buys one thirty-second of a sample at 193 candidates,
-2.9 KB, roughly 200 ops per sample) or tracking the clock after lock instead of choosing it. That is the same
-wall SITOR-B hit from the other side, where a 1.5 % rate error is two integer steps and cannot be followed at
-all. Both point at one missing component: a held fractional clock - a measured period carried as a fraction
-and nudged every pixel, rather than a list of whole-sample candidates picked from once. It is the next piece
-of DSP work in this directory, and it is worth doing once, for both modes.
+**Finer resolution was tried and is worse, which is the finding here.**  Rebuilding the bench with
+`HELL_PERIOD_STEP` at 8 (sixteenths, 129 candidates, 8,656 bytes) and at 4 (thirty-seconds, 257
+candidates, 16,848 bytes) does not narrow the seam, it opens it up:
 
-**This receiver is not in the firmware.** It compiles, it is in the bench, it is in CI, and `files.mak` does
-not list it: a mode earns its place by decoding traffic that was not generated by the same assumptions, and
-Hell has no on-air capture behind it yet - the NAVTEX receiver has `ddk2-4583.wav`, this one has nothing but
-the table above.
+| `HELL_PERIOD_STEP` | candidates | sizeof | clean, pixels wrong | clean, cells exact | clk +1 %, pixels | clk +1 %, cells |
+|---|---|---|---|---|---|---|
+| 16 (one eighth, what ships) | 65 | 4,560 | 4.9 % | 4 / 30 | 3.5 % | 30 / 30 |
+| 8 (one sixteenth) | 129 | 8,656 | **6.3 %** | 4 / 30 | **14.0 %** | 15 / 30 |
+| 4 (one thirty-second) | 257 | 16,848 | **17.8 %** | 4 / 30 | **16.8 %** | 10 / 30 |
+
+Both finer builds fail the `hell-stream` step's assertions, and the reason is visible in the way the
+clock is chosen: `HELL_SCORE_LOCK` is an absolute threshold and the decision is made once, so a finer
+grid multiplies the number of candidates that are *indistinguishable* from the truth - neighbours a
+sixteenth or a thirty-second apart differ by less than the envelope's own noise - and the winner becomes
+whichever of them the straddle counter happened to favour at the deciding block.  A coarse grid has
+fewer such rivals.  That is why the header calls the plateau a plateau, and it is why the fix cannot be
+more candidates: the receiver has to **track** one clock after lock (an early/late correction applied to
+`period_q7` every pixel) rather than choose a better one from a list.  That is the same wall SITOR-B hit
+from the other side, where a 1.5 % rate error is two integer steps and cannot be followed at all, and
+both point at one missing component: a held fractional clock, nudged every pixel instead of picked once.
+It is the next piece of DSP work in this directory, and it is worth doing once, for both modes.
+
+The host cost of the shipped grid, measured on the default build at `-O2` (x86, `clock_gettime` over 20 s
+of a keyed 1 kHz tone at 12 kHz, so it includes the 65-candidate loop and the envelope filter): **1,256 ns
+per sample**, i.e. 1.5 % of one core, and 1,875 ns at step 8 and 5,064 ns at step 4.  That is a host
+number: the F407's single-issue core and its VFP will not reproduce it, and the radio's own figure needs
+the DWT counter the convolution section uses.  What it does say is that the finer grids are also the
+slower ones, which is a second reason the plateau is not worth chasing by resolution.
+
+**This receiver is now in the firmware**, behind `USE_HELL_PROCESSOR` - see "Hellschreiber in the
+radio" below.  What is still true from when this paragraph was written is the reason it is optional
+rather than default: a mode earns its place by decoding traffic that was not generated by the same
+assumptions, and Hell has no on-air capture behind it yet - the NAVTEX receiver has `ddk2-4583.wav`,
+this one has nothing but the table above.  The receiver is wired to the audio path and to a paper
+display so that a radio can be put on a Hell station and the table above can be compared with what
+the operator sees; the capture that would grade it is still owed.
 
 
 ## MFSK16, `make -C support/digi mfsk16`
@@ -1574,7 +1627,14 @@ off, which is exactly the distortion the bench should be shown rather than hidin
 2. Lift `cw_decoder.c` in the same way (dependency list above) and get CW word error rate against
    the fixed `CW_ONE_BIT_SAMPLE_COUNT` detector as its baseline.
 3. RTTY: chase the fast-fading failure with the numbers in front of us.
-4. Only then decide about FT8 RX, where the RAM question is per board rather than per mode.
+4. A recorded Hellschreiber take, now that `drivers/digi/hell_rx.c` is a mode of the radio: everything
+   the `hell-stream` table says came from the generator in this directory, which is the one thing the
+   `ddk2-4583.wav` fixture taught us not to rely on.  `capture/` plus `hell-wav` can produce it.
+5. The clock tracking both raster modes are waiting on - `hell-stream`'s `clean` row and `sitor-stream`'s
+   two rate rows are the same missing component seen from two ends.  A finer candidate grid is not that
+   fix and is now measured as worse (`HELL_PERIOD_STEP` 8 and 4 above); the candidate has to be followed
+   after it is chosen.
+6. Only then decide about FT8 RX, where the RAM question is per board rather than per mode.
 
 ## Mode identification, `./digi_bench gate-check`
 
@@ -2353,11 +2413,12 @@ What would have to happen before this could be switched on:
   knew: the worker's own last line is "TODO: deal with Digimodes and FM". Section 6 of the probe checks
   the table mode by mode now, which caught the exclusion-list version as soon as it was put back.
 * what the radio does have for digital modes, since it is easy to think otherwise: RTTY and BPSK
-  (`DEMOD_DIGI`, `USE_RTTY_PROCESSOR` is on in the shipping configuration) and the CW decoder. The FT8
-  library under `drivers/digi/ft8_lib` is not compiled into the image - nothing outside that directory
-  includes it, and the only `ft8` symbols in a linked firmware belong to the FT817 CAT protocol - and
-  NAVTEX, Hellschreiber, MFSK16, Olivia and weather fax exist here only as reference modems that run on
-  a host, which is what this directory is for.
+  (`DEMOD_DIGI`, `USE_RTTY_PROCESSOR` is on in the shipping configuration) and the CW decoder, plus
+  NAVX and HELL as build options (`USE_NAVTEX`, `USE_HELL_PROCESSOR`, both off by default because of
+  their RAM).  The FT8 library under `drivers/digi/ft8_lib` is not compiled into the image - nothing
+  outside that directory includes it, and the only `ft8` symbols in a linked firmware belong to the
+  FT817 CAT protocol - and MFSK16, Olivia and weather fax exist here only as reference modems that run
+  on a host, which is what this directory is for.
 * `nfor` is clamped to the arrays instead of asserted, so a wider response than 8 partitions x 128
   samples silently gets fewer taps.
 
@@ -2573,13 +2634,13 @@ alone conflates them: **wrong** counts characters printed that are not what was 
 | bit rate 1.5% off | prints up to 10 / 6 wrong characters, pinned in CI as a ceiling on a known defect |
 | bit rate 3% off | refuses: the integer grid cannot follow it |
 
-For the radio: it compiles for ARM and is in `files.mak`, and because nothing instantiates it the
-linker drops it - the shipping image's `.bss` is unchanged at 32,352 bytes and its symbols do not
-appear in the map at all.  (That figure used to read 93,860 here, which is `.bss` plus `.ccm`: this
-target has two RAM regions and the size tool's total column adds them, so it is not the number to
-budget a 128 KB part with.) A NAVTEX mode would therefore cost **32,316 bytes of RAM** for one instance
-(the grid's registers, aged scores and phasing history), which is the same order as the 128-point
-convolution geometry and fits in the headroom the stock build leaves. It must run on the decimated
+For the radio: it compiles for ARM, it is in `files.mak`, and with `USE_NAVTEX` off nothing
+instantiates it, so the linker drops it - the shipping image's `.bss` is unchanged and its symbols do
+not appear in the map at all.  (A `.bss` figure quoted here used to read 93,860, which is `.bss` plus
+`.ccm`: this target has two RAM regions and the size tool's total column adds them, so it is not the
+number to budget a 128 KB part with.) One instance costs **28,296 bytes** at the default grid - see the
+`sizeof` in the `USE_NAVTEX` section below, and the same section's headroom table for what that does to
+a linked image, which is 29,160 bytes of `.bss` once the receiver is instantiated. It must run on the decimated
 audio path: at 48 kHz the same percentage span would need 15,840 candidates, so the grid narrows
 itself to ±0.2% and says so in the source, which is another way of saying the mode belongs at 12 kHz.
 
@@ -2675,18 +2736,90 @@ is stored in the EEPROM image.
 
 ### What it still lacks, in order of how much it matters when actually copying a station
 
-1. **The text line is shared.**  Received characters go into the one 44-character strip that system
-   messages also use, so changing a menu item or a mode erases the middle of a transmission.  The
-   radio has no second text area: `UiDriver_TextMsgPutChar` writes a scrolling buffer whose size comes
-   from the layout, and on the 160x100 board that strip is a single row at y=92.  Anything better is a
-   UI decision, not a DSP one - retain the message in its own buffer and page it, or give NAVTEX a
-   block of screen and accept that it borrows the spectrum's space.
-2. **No lock or confidence indication.**  The receiver knows, and prints it in the bench table, and
-   none of it reaches the screen.  This is the number that separates a station from noise, and without
-   it the operator learns to wait for letters to appear.
-3. **The encoders still say RTTY.**  `DEMOD_DIGI`'s tuning and shift knobs are labelled and stored for
+1. **The encoders still say RTTY.**  `DEMOD_DIGI`'s tuning and shift knobs are labelled and stored for
    RTTY; NAVTEX ignores them, since its tone pair and rate are fixed by the mode.
-4. **Nothing is saved.**  A NAVTEX message that scrolls off the strip is gone; there is no log.
-5. Rate error between 1 and 3 % is refused rather than followed, which the wide grid narrows but does
+2. **Nothing is saved.**  A NAVTEX message that scrolls off the page is gone; there is no log.
+3. Rate error between 1 and 3 % is refused rather than followed, which the wide grid narrows but does
    not close: fractional clock recovery or resampling is the fix, and the two pinned ceiling rows in
    the table above are the measurement of that gap.
+4. Until this commit the mode could not be reached from the panel at all.  The three places that decide
+   which digital modes exist each named `DigitalMode_BPSK` as the top of the range - the menu row
+   (`MENU_DIGITAL_MODE_SELECT`), the mode box (`UiAction_ChangeDigitalMode`) and the EEPROM entry
+   (`EEPROM_DIGI_MODE_CONF`) - so `NAVX` was a mode that compiled, was documented, and could not be
+   selected or stored.  All three now ask for `DIGITAL_MODE_LAST`, which is `DigitalMode_NAVTEX` with
+   `USE_NAVTEX` on and `DigitalMode_BPSK` with it off, so a build cannot offer a mode whose receiver it
+   did not compile.  The two places that validate a value arriving from band memory do the same, which
+   is what stops an EEPROM written by a NAVX build from putting a build without one into a dead mode.
+
+   Measured consequence for the shipping configuration: none.  `DIGITAL_MODE_LAST` is `DigitalMode_BPSK`
+   when neither option is defined, so the stock image's menu and mode-box ranges compare against the same
+   value they did before, and the default link is +16 bytes of flash and 0 bytes of RAM: the `HELL` label,
+   the enum entry, and nothing else.
+
+   The EEPROM row is the one place that deliberately does **not** use `DIGITAL_MODE_LAST`: its stored range
+   is `DigitalMode_RTTY..DigitalMode_Num_Modes-1`.  `support/config_upgrade` resolves table constants by
+   reading the headers, not by running the preprocessor, so a row whose range depended on a conditional
+   `#define` would record the option set of whoever last regenerated the harness instead of the range the
+   radio stores - the committed `config_upgrade.c` moved from `1,1,2,3` to `1,1,4,5` and now means the same
+   thing in every configuration.  What a build can *enter* is still decided on the radio, where the
+   configuration is known: the menu, the mode box and the two band-memory clamps all compare against
+   `DIGITAL_MODE_LAST`, so a `HEL` value read from an EEPROM written by a feature build falls back to RTTY
+   on a stock image and the next save stores the fallback.
+
+## Hellschreiber in the radio, `USE_HELL_PROCESSOR`
+
+The streaming receiver of `drivers/digi/hell_rx.c` is now a mode of the radio: `HELL` in the digital
+mode list beside `RTTY`, `BPSK` and `NAVX`, fed from the same 12 kHz decimated stream inside the same
+`sampleRateDecim == 12000` guard, and drawn as a raster.  It is off by default, and the reason is the
+same one as for NAVX - RAM - with a different number: `sizeof(HellRx)` is 4,560 bytes at the default
+pixel-clock grid, against the SITOR-B receiver's 28,296.
+
+Stack headroom, read from the linker's own `_ebss` against `_estack` on a fresh link for every row, and
+re-measured after each change rather than quoted from the table above:
+
+| build | headroom |
+|---|---|
+| as it ships today, no options | 96,304 |
+| `USE_HELL_PROCESSOR` alone | 91,208 |
+| `USE_NAVTEX` alone | 67,144 |
+| `USE_NAVTEX` + `USE_HELL_PROCESSOR` | 62,040 |
+| convolution 256 + `USE_HELL_PROCESSOR` | 35,732 |
+| convolution 128 + both options | 30,124 |
+| convolution **256** + both options | **6,572** |
+| convolution 256 + `USE_NAVTEX -DSITOR_GRID_SPAN=1` + `USE_HELL_PROCESSOR` | 24,076 |
+
+The tightest row is the penultimate one: convolution at 256 with both receivers leaves **6,572** bytes of
+stack headroom, which is the smallest figure in this tree by a wide margin and the combination that will
+crash first if anything else grows.  `SITOR_GRID_SPAN=1` buys back 17.5 KB of it (see the NAVTEX section),
+which is what the last row measures, and the convolution geometry can be narrowed to 128 instead - but a
+three-feature build should be measured on the board before it is trusted, not inferred from this table.
+
+`USE_HELL_PROCESSOR` costs 5,096 bytes of `.bss` in a linked image (96,304 - 91,208), against the 4,560
+bytes `sizeof(HellRx)` the bench prints: the difference is the 512-byte paper and the status the display
+keeps.  The flash cost of the same option is 2,792 bytes.
+
+What the mode costs outside `.bss` is the paper: `UiDriver_HellTake` is given `HELL_PAGE_MAX` = 512
+bytes of columns, which is the receiver's own 4,560 plus 512 for the display and a few for the
+status.  The page is 512 columns because that is wider than any screen this builds for: the drawer
+computes how many pixel columns fit from the layout's own waterfall width and the font's own height
+(the raster is drawn one pixel per LCD pixel, scaled by `font_height / 7` so a glyph occupies about the
+same space as a character), and the producer keeps only what the drawer can show and drops the oldest
+column when the paper is full.
+
+### What this mode does not have, and is not pretending to
+
+* **No transmitter.**  `drivers/digi/hell_rx.c` is a receiver; `support/digi/hellschreiber.c` generates
+  a raster for the bench but is a host file.  TX in `HELL` is the analog path, and the digi TX buffer
+  consumer is not switched to anything, exactly as in `NAVX`.
+* **No on-air capture.**  The table above is the only evidence, and all of it is synthesized by the
+  generator in the same directory.  This is the gap that `capture/websdr_capture.py` + `hell-wav` exist
+  to close, and nothing has closed it: the receiver has never seen a take it did not write.
+* **The seam from the `clean` row is in the radio now.**  4.9 % of pixels wrong and 4 of 30 glyph cells
+  exact on a transmitter running at exactly 122.5 Bd, because 97.959 samples is not on the grid and the
+  residual slip reaches a whole pixel every twenty-fourth.  It is pinned in CI from both directions
+  (`hell-stream` asserts the clean row's floor and the `clk +1 %` row's ceiling), so the radio inherits
+  a defect that is at least named.
+* **No cursor or tuning aid beyond the marker.**  `HELL_RX_TONE_HZ` is drawn as the mode's spectrum
+  marker, which is where the carrier has to sit, and the status line shows `lock`/`find`, the pixel
+  period the grid chose (in samples, two decimals: it is the number that says whether the station is at
+  122.5 Bd or something else), and the columns received.

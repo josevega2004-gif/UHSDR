@@ -193,10 +193,21 @@
 // Streaming NAVTEX / SITOR-B reception, drivers/digi/sitor_rx.c, selected as a digital mode ("NAVX")
 // alongside RTTY and BPSK and fed from the same 12 kHz decimated audio the RTTY modem uses; received
 // characters go to the same one-line text strip.  It is off by default because one receiver instance
-// costs 32,316 bytes of .bss - the grid of candidate bit clocks, which is what makes the mode lock
-// down to 10 dB of noise and also what makes it expensive.  See support/digi/README.md for the
-// measurement table and for what is still missing before this is a comfortable way to receive NAVTEX.
+// costs 28,296 bytes of .bss at the default grid - the grid of candidate bit clocks, which is what makes
+// the mode lock down to 10 dB of noise and also what makes it expensive.  See support/digi/README.md for
+// the measurement table and for what is still missing before this is a comfortable way to receive NAVTEX.
 // #define USE_NAVTEX
+
+// OPTION
+// Streaming Hellschreiber (Feld-Hell) reception, drivers/digi/hell_rx.c, selected as a digital mode
+// ("HELL") alongside RTTY, BPSK and NAVX and fed from the same 12 kHz decimated audio the RTTY modem
+// uses.  The receiver prints the raster into the waterfall's space, since the board has no other area
+// wide enough for a picture.  Reception only: there is no Hell modulator, so TX in this mode is the
+// analog path.  It is off by default because one receiver instance costs 4,560 bytes of .bss - the grid
+// of candidate pixel clocks - a fifth of what the NAVX receiver's grid costs (28,296), and because the
+// mode has no on-air capture behind it yet: see
+// support/digi/README.md for the table and for the seam the exact-nominal row still shows.
+// #define USE_HELL_PROCESSOR
 
 // OPTION
 #define USE_USBHOST

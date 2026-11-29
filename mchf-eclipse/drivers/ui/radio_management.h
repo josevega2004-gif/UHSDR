@@ -295,8 +295,23 @@ typedef enum
     DigitalMode_RTTY,
     DigitalMode_BPSK,
     DigitalMode_NAVTEX,       // appended, not inserted: digital_mode is stored in the EEPROM image
+    DigitalMode_HELL,         // appended for the same reason as NAVTEX
     DigitalMode_Num_Modes
 } digital_modes_t;
+
+/* The last digital mode this build can offer.  The enum above is fixed (it is an EEPROM value range),
+ * but NAVX and HEL only exist when their receivers are compiled in, and a selector that could land on
+ * a mode with no demodulator behind it would show a label and receive nothing - which is worse than not
+ * offering it.  The menu row, the mode box and the EEPROM entry all ask for this rather than naming an
+ * entry of the enum themselves, so one option cannot widen one of the three and leave the others short.
+ */
+#if defined(USE_HELL_PROCESSOR)
+#define DIGITAL_MODE_LAST     DigitalMode_HELL
+#elif defined(USE_NAVTEX)
+#define DIGITAL_MODE_LAST     DigitalMode_NAVTEX
+#else
+#define DIGITAL_MODE_LAST     DigitalMode_BPSK
+#endif
 
 // Names of the digital modes, indexed by digital_modes_t. RTTY and BPSK are the digital
 // modulation modes, DigitalMode_None only marks the idle state.
@@ -391,6 +406,11 @@ inline bool is_demod_psk()
 inline bool is_demod_navtex()
 {
 	return ts.dmod_mode == DEMOD_DIGI && ts.digital_mode == DigitalMode_NAVTEX;
+}
+
+inline bool is_demod_hell()
+{
+	return ts.dmod_mode == DEMOD_DIGI && ts.digital_mode == DigitalMode_HELL;
 }
 
 inline void RadioManagement_TxRxSwitching_Disable()

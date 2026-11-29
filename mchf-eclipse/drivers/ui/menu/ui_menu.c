@@ -4313,7 +4313,7 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
 
             var_change = UiDriverMenuItemChangeUInt8(var, mode, &digital_mode,
                                                     DigitalMode_RTTY,
-                                                    DigitalMode_BPSK,
+                                                    DIGITAL_MODE_LAST,
                                                     DigitalMode_RTTY,
                                                     1);
             snprintf(options,32,"     %s",digimodes[digital_mode]);

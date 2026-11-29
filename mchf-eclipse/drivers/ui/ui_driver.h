@@ -240,6 +240,38 @@ uint8_t UiDriver_NavtexLocked(void);
 float UiDriver_NavtexConfidence(void);
 uint32_t UiDriver_NavtexChars(void);
 #endif
+
+#ifdef USE_HELL_PROCESSOR
+#define HELL_PAGE_MAX 512       // pixel columns kept for the drawer: wider than any screen this builds
+                                // for, so the paper always fills the line it is given
+
+/* Hellschreiber received raster, kept as one row of paper.
+ *
+ * The mode has no alphabet, so there is nothing here to print as text: what the receiver produces is
+ * pixel *columns*, seven pixels each, and the only faithful way to show them is as pixels.  One LCD
+ * pixel per Hell pixel is used, which is deliberately the same footprint as the radio's own 5x7 font,
+ * so a glyph occupies the space of a character.  The drawer puts the newest column at the right hand
+ * end of the line and the rest moves left as it ages, which is the paper feed of every Hell display.
+ *
+ * The producer is the audio interrupt and stores one byte per column: no drawing, no allocation, no
+ * geometry.  Grouping columns into characters is not done anywhere in this path, because the mode
+ * gives no character boundary to group on - see drivers/digi/hell_rx.h.
+ */
+void UiDriver_HellPutColumn(uint8_t bits);
+void UiDriver_HellClear(void);
+uint16_t UiDriver_HellTake(uint8_t* out, uint16_t max);    // newest columns, oldest first, clears dirty
+uint8_t UiDriver_HellDirty(void);             // nothing arrived since the last UiDriver_HellTake
+
+// The receiver's own state, carried the same way NAVTEX carries it: the status line is what tells an
+// operator that silence means the clock was not found rather than that nothing is being transmitted,
+// and `period_q7` is the pixel clock in 1/128 samples, which is the number that separates a station
+// running at 122.5 Bd from one running at some other rate.
+void UiDriver_HellStatus(uint8_t locked, float confidence, int period_q7);
+uint8_t UiDriver_HellLocked(void);
+float UiDriver_HellConfidence(void);
+int UiDriver_HellPeriodQ7(void);
+uint32_t UiDriver_HellColumns(void);
+#endif
 void UiDriver_TextMsgPutSign(const char *s);
 void UiDriver_TextMsgDisplay(void);
 void UiDriver_TextMsgClear(void);

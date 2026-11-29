@@ -410,7 +410,14 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_DISPLAY_DBM,&ts.display_dbm,0,0,2},
     { ConfigEntry_Int32_16 | Calib_Val, EEPROM_DBM_CALIBRATE,&ts.dbm_constant,0,-100,100}, // MINOR INT DEFAULT PROBLEM,see above
 //    { ConfigEntry_UInt8, EEPROM_S_METER,&ts.s_meter,0,0,2},
-    { ConfigEntry_UInt8, EEPROM_DIGI_MODE_CONF,&ts.digital_mode,DigitalMode_RTTY,DigitalMode_RTTY,DigitalMode_BPSK},
+    // the stored range is the whole enum, not DIGITAL_MODE_LAST: this table is read by
+    // support/config_upgrade, which resolves constants from the headers without evaluating their #if
+    // branches, so a row whose range depended on a build option would record the option set of whoever
+    // regenerated it rather than the range the shipping image stores.  What a mode is *selectable* is
+    // decided by DIGITAL_MODE_LAST at the selectors and by the two mode-entry clamps, which run on the
+    // radio with the configuration actually compiled: a NAVX or HEL value read from an EEPROM written by
+    // a feature build falls back to RTTY there, and the next save stores the fallback.
+    { ConfigEntry_UInt8, EEPROM_DIGI_MODE_CONF,&ts.digital_mode,DigitalMode_RTTY,DigitalMode_RTTY,DigitalMode_Num_Modes-1},
     // the digi mode parameters the encoders change: until now they only existed in the static
     // initializers of rtty.c / psk.c, so every power cycle lost the shift and speed the operator had set
     { ConfigEntry_UInt32_16, EEPROM_RTTY_SHIFT_IDX,&rtty_ctrl_config.shift_idx,RTTY_SHIFT_170,RTTY_SHIFT_85,RTTY_SHIFT_NUM-1},

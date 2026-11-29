@@ -50,13 +50,27 @@
 #ifdef USE_NAVTEX
 #include "../digi/sitor_rx.h"   // relative, like the other cross-directory includes in this file
 
-/* One receiver instance, file static: sizeof(SitorRx) = 32,316 bytes, almost all of it the grid of
- * candidate bit clocks, which is what makes NAVTEX lock down to 10 dB of noise and what makes it
- * expensive.  The grid is only as wide as the rate error it has to follow - SITOR_GRID_SPAN - and a
- * radio on its own crystal is within tens of ppm, so a build that never has to chase a foreign
- * sample rate can narrow it and take the RAM back; the span the CI table is measured at is left as
- * the default so that what is measured is what ships. */
+/* One receiver instance, file static: sizeof(SitorRx) = 28,296 bytes at the default grid, almost all of
+ * it the grid of candidate bit clocks, which is what makes NAVTEX lock down to 10 dB of noise and what
+ * makes it expensive (a linked image with the option on moves 29,160 bytes of .bss, the rest being the
+ * display page and the status).  The grid is only as wide as the rate error it has to follow -
+ * SITOR_GRID_SPAN - and a radio on its own crystal is within tens of ppm, so a build that never has to
+ * chase a foreign sample rate can narrow it (span 1 is 10,792 bytes) and take the RAM back; the span the
+ * CI table is measured at is left as the default so that what is measured is what ships. */
 static SitorRx navtex_rx;
+#endif
+
+#ifdef USE_HELL_PROCESSOR
+#include "../digi/hell_rx.h"
+
+/* One receiver instance, file static: sizeof(HellRx) = 4,560 bytes at the pixel-clock range the bench
+ * table is measured over (HELL_PERIOD_LO/HI, 94..102 samples at 12 kHz).  That is the grid of candidate
+ * pixel clocks - a sixth of what the NAVTEX receiver's costs, because a Hell pixel is one
+ * constant level and needs no alphabet to validate against, only a clock whose pixel blocks come out
+ * two-valued.  The receiver itself produces pixels, not characters: the mode has no character sync to
+ * find, so grouping pixels into columns is this file's job and grouping columns into glyphs is left to
+ * the eye, exactly as the receiver's header states. */
+static HellRx hell_rx;
 #endif
 
 #include "fm_subaudible_tone_table.h" // hm.
@@ -627,6 +641,14 @@ void AudioDriver_Init()
     // the pair lands there, and the filter has to be wide enough to pass both tones.
     SitorRx_Init(&navtex_rx, 12000.0f, 1615.0f, 1785.0f);
     UiDriver_NavtexClear();
+#endif
+#ifdef USE_HELL_PROCESSOR
+    // Feld-Hell keys a single tone at 1 kHz and sends one pixel every 8.16 ms (122.5 Bd), so like the
+    // NAVTEX modem this is initialised for the 12 kHz decimated stream and runs inside the same guard
+    // below.  The tone is the receiver's own HELL_RX_TONE_HZ, i.e. the station has to be tuned so its
+    // carrier lands there; the pixel period is searched, not assumed, which is what the grid is for.
+    HellRx_Init(&hell_rx, 12000.0f, HELL_RX_TONE_HZ);
+    UiDriver_HellClear();
 #endif
 
     RxProcessor_Init();
@@ -1335,6 +1357,41 @@ static void AudioDriver_RxProcessor_Navtex(float32_t * const src, int16_t blockS
                                   SitorRx_CharsReceived(&navtex_rx));
         }
     }
+}
+#endif
+
+#ifdef USE_HELL_PROCESSOR
+/* Seven pixels make a column, in the order the transmitter keys them: bit 0 is the top row of the
+ * glyph.  That grouping is the only assembly done here on purpose.  Six columns make a character, but
+ * nothing in the mode says where the sixth one starts, and hell_rx.h keeps that guess out of the
+ * receiver so that a wrong grouping cannot hide inside a decoding score; the display therefore draws
+ * columns and the operator's eye reads the characters, which is how this mode has always worked. */
+static uint8_t hell_col_bits;
+static uint8_t hell_col_pixels;
+
+static void AudioDriver_RxProcessor_Hell(float32_t * const src, int16_t blockSize)
+{
+    for (uint16_t idx = 0; idx < blockSize; idx++)
+    {
+        if (HellRx_Sample(&hell_rx, src[idx]) == 0)
+        {
+            continue;
+        }
+        hell_col_bits = (uint8_t)((hell_col_bits >> 1) | (hell_rx.pixel ? 0x40 : 0x00));
+        if (++hell_col_pixels < HELL_RX_ROWS)
+        {
+            continue;
+        }
+        UiDriver_HellPutColumn(hell_col_bits);
+        hell_col_bits = 0;
+        hell_col_pixels = 0;
+    }
+    // once per block rather than per pixel: the status line tells the operator whether silence is an
+    // empty band or a clock that has not been found, and it does not need rewriting 12000 times a
+    // second to do that
+    UiDriver_HellStatus((uint8_t) HellRx_Locked(&hell_rx),
+                        HellRx_Confidence(&hell_rx),
+                        HellRx_PeriodQ7(&hell_rx));
 }
 #endif
 
@@ -2540,6 +2597,17 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
         if (is_demod_navtex())
         {
             AudioDriver_RxProcessor_Navtex(a_buffer[0], blockSizeDecim);
+        }
+#endif
+
+#ifdef USE_HELL_PROCESSOR
+        // Feld-Hell is fed from the same 12 kHz stream as the two FSK modems, inside the same guard,
+        // and sees the same post-AGC, post-notch audio the RTTY modem is handed.  It needs no more
+        // than a keyed carrier: the pixel clock is searched and the level is tracked from the grid's
+        // own two clusters, so the operator's only job is to tune the carrier near 1 kHz.
+        if (is_demod_hell())
+        {
+            AudioDriver_RxProcessor_Hell(a_buffer[0], blockSizeDecim);
         }
 #endif
 

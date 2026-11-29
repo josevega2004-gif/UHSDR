@@ -1342,7 +1342,7 @@ static const rrow_t rrows[] =
     { "EEPROM_MANUAL_PEAK", 300u, R_UINT32_16, 1u, 750, 200, 5000, 5001 },
     { "EEPROM_DISPLAY_DBM", 302u, R_UINT8, 1u, 0, 0, 2, 3 },
     { "EEPROM_DBM_CALIBRATE", 322u, R_INT32_16, 1u, 0, -100, 100, 101 },
-    { "EEPROM_DIGI_MODE_CONF", 332u, R_UINT8, 1u, 1, 1, 2, 3 },
+    { "EEPROM_DIGI_MODE_CONF", 332u, R_UINT8, 1u, 1, 1, 4, 5 },
     { "EEPROM_RTTY_SHIFT_IDX", 387u, R_UINT32_16, 1u, 1, 0, 5, 6 },
     { "EEPROM_RTTY_SPEED_IDX", 388u, R_UINT32_16, 1u, 0, 0, 1, 2 },
     { "EEPROM_PSK_SPEED_IDX", 389u, R_UINT32_16, 1u, 0, 0, 2, 3 },

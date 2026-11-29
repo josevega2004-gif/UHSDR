@@ -73,21 +73,30 @@
 #ifndef HELL_PERIOD_HI
 #define HELL_PERIOD_HI    102
 #endif
-/* The grid is searched in fractions of a sample, held as Q7 fixed point.  This is not refinement for
- * its own sake: the mode's true pixel period at 12 kHz and 122.5 Bd is 97.959 samples, and an integer
- * grid can only offer 98.  That 0.041-sample error is invisible in one pixel and fatal in a line - it
- * accumulates to a whole pixel of slip every 24 pixels, which shears the raster at a column boundary
- * about every twenty-fifth one, and the picture then reads as roughly 5 % wrong pixels with almost no
- * complete glyphs even though the clock was found, the level was found, and every pixel but the seams
- * is correct.  SITOR-B hit the same wall from the other side (a rate error of 1.5 % is two integer
- * steps, so it cannot be followed at all), so the fix is the same one: hold a non-integer period.
+/* The grid is searched in fractions of a sample, held as Q7 fixed point: HELL_PERIOD_STEP is in
+ * 1/128ths, so the default 16 is one eighth of a sample and 8 would be one sixteenth.  This is not
+ * refinement for its own sake: the mode's true pixel period at 12 kHz and 122.5 Bd is 97.959 samples,
+ * and an integer grid can only offer 98.  That 0.041-sample error is invisible in one pixel and fatal
+ * in a line - it accumulates to a whole pixel of slip every 24 pixels, which shears the raster at a
+ * column boundary about every twenty-fifth one, and the picture then reads as roughly 5 % wrong pixels
+ * with almost no complete glyphs even though the clock was found, the level was found, and every pixel
+ * but the seams is correct.  SITOR-B hit the same wall from the other side (a rate error of 1.5 % is two
+ * integer steps, so it cannot be followed at all), so the missing component is the same one: a period
+ * that is held as a fraction and *tracked*, not picked from a list once.
  *
- * 1/16 of a sample puts the worst residual at 0.031, which is 0.4 pixels of slip across a 1300-pixel
- * take - under one seam.  Halving the step halves the slip and doubles the grid, which is the whole
- * trade: HELL_PERIOD_STEP is Q7, so 16 is 1/16 and 8 is 1/8. */
+ * Picked from a list it still is, and that is worth saying plainly because the obvious remedy was tried.
+ * The eighth-grid offers 97.875 and 98.000 on the nominal take and takes 98.000, so the residual is the
+ * integer grid's 0.041 and the seam is still there; going finer makes it worse rather than better.  With
+ * HELL_PERIOD_STEP at 8 (129 candidates, 8,656 bytes) the clean row reads 6.3 % wrong pixels and the
+ * clk +1 % row 14.0 %, and at step 4 (257 candidates, 16,848 bytes) 17.8 % and 16.8 % - both fail the
+ * bench's assertions.  The reason is the decision, not the resolution: the clock is chosen once, against
+ * an absolute threshold, and a finer grid only adds candidates that the deciding block cannot separate
+ * from each other, so the winner is whoever the straddle count favoured at that moment.  Halving the
+ * step does not halve the slip; it randomises the choice.  The measurements are in
+ * support/digi/README.md, in the `hell-stream` section. */
 #define HELL_PERIOD_Q7(p)  ((int)((p) * 128.0 + 0.5))
 #ifndef HELL_PERIOD_STEP
-#define HELL_PERIOD_STEP   16        // Q7: 16/128 = one eighth of a sample
+#define HELL_PERIOD_STEP   16        // Q7: 16/128 = one eighth of a sample; see the note above
 #endif
 #define HELL_MAX_PERIOD    HELL_PERIOD_HI
 #define HELL_N_PERIODS     (((HELL_PERIOD_HI - HELL_PERIOD_LO) * 128) / HELL_PERIOD_STEP + 1)
