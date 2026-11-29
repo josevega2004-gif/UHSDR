@@ -11,12 +11,13 @@ make -C support/digi wefax    # synthetic HF weather fax through the reference d
 make -C support/digi navtex   # NAVTEX / SITOR-B through a reference modem: alphabet and repeat copy
 make -C support/digi hell     # Hellschreiber: on/off keyed raster, scored as a picture
 make -C support/digi mfsk16   # MFSK16: 16 tones, Varicode, rate 1/2 code, interleaver over 8 symbols
+make -C support/digi mfsk8    # MFSK8: 32 tones 7.8125 Hz apart at 7.8125 Bd, same code and alphabet
 make -C support/digi olivia   # Olivia: 32 tones, 64 symbol Walsh blocks, five characters a block
-make -C support/digi floors-2k5 # the MFSK16 and Olivia floors over a shaped 2.5 kHz channel, median
+make -C support/digi floors-2k5 # the MFSK16, MFSK8 and Olivia floors over a shaped 2.5 kHz channel, median
                           # and range of twelve noise seeds a point (about 40 s)
 make -C support/digi floors-2k5-check # the points this file quotes, measured again and checked
                           # (CI, about 15 s)
-make -C support/digi record-check # the four non RTTY modes reading a WAV with a long lead
+make -C support/digi record-check # the five non RTTY modes reading a WAV with a long lead
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -36,6 +37,7 @@ make -C support/digi fixture-check  # do fixtures/MANIFEST.md's numbers still de
                             # check align-check pins
 ./digi_bench navtex-wav <file.wav> ["expected text"] [max CER %]
 ./digi_bench mfsk16-wav <file.wav> ["expected text"] [max CER %]
+./digi_bench mfsk8-wav  <file.wav> ["expected text"] [max CER %]
 ./digi_bench olivia-wav <file.wav> ["expected text"] [max CER %]
 ./digi_bench hell-wav <file.wav> [out.pgm]
                             # the same recorded input for the other modes; leading silence is
@@ -58,7 +60,7 @@ still stopped at BPSK.
 | SITOR-B / NAVTEX, `drivers/digi/sitor_rx.c` | yes: `navtex` (reference) and `sitor-stream` (this file) | yes, behind `USE_NAVTEX`, off by default | `NAVX` when built | RX only; RAM is the reason it is optional |
 | Hellschreiber, `drivers/digi/hell_rx.c` | yes: `hell` (reference) and `hell-stream` (this file) | yes, behind `USE_HELL_PROCESSOR`, off by default | `HELL` when built | RX only; no on-air capture, and the `clean` seam is pinned |
 | CW, `drivers/audio/cw/cw_decoder.c` | no - it needs six `ts.` members, `AudioFilter_Goertzel*` and `CwGen_CharacterIdFunc` before the bench can compile it | yes | every CW/AM/SAM receive | the dependency list is the size of the lift |
-| MFSK16, Olivia, WEFAX, `support/digi/{mfsk16,olivia,wefax}.c` | yes, including the floors over a shaped 2.5 kHz channel | no | no | whole-buffer APIs that take `(samples, n)`; wiring them needs the port each of NAVX and HELL got |
+| MFSK16, MFSK8, Olivia, WEFAX, `support/digi/{mfsk16,mfsk8,mfsk_common,olivia,wefax}.c` | yes, including the floors over a shaped 2.5 kHz channel | no | no | whole-buffer APIs that take `(samples, n)`; wiring them needs the port each of NAVX and HELL got |
 | FT8, `drivers/digi/ft8_lib` | decoded on the host by `support/ft8` against real recordings | no | no | the RAM question is per board, not per mode |
 
 `DIGITAL_MODE_LAST` in `drivers/ui/radio_management.h` is what makes the last two columns agree: the menu
@@ -149,9 +151,9 @@ not evidence about the modem either way. The gate has already earned its place: 
 holding both tones and is refused, while a synthetic 50 baud take - the same program, the same
 filters, where the pair really is switched - reads 0.00 both tones and 20.000 ms and is accepted.
 
-## Recorded input for NAVTEX, Hell, MFSK16 and Olivia
+## Recorded input for NAVTEX, Hell, MFSK16, MFSK8 and Olivia
 
-`navtex-wav`, `mfsk16-wav`, `olivia-wav` and `hell-wav` are the recording paths for the modes
+`navtex-wav`, `mfsk16-wav`, `mfsk8-wav`, `olivia-wav` and `hell-wav` are the recording paths for the modes
 whose tables otherwise hand the decoder a buffer starting on a symbol boundary. Each takes the
 same 16 bit PCM WAV as `rtty-wav`, resamples it to 12 kHz and trims gain from the file peak. It
 then finds the first 5 ms window above 2 % of the take's loud windows - the 99th percentile,
@@ -1399,10 +1401,16 @@ only means something if that is said plainly:
   its `00` separators, the rate 1/2 constraint length 7 convolutional code, and the fact that coded
   bits are spread over a block of symbols.
 * **the bench's**: the interleaver is eight symbols rather than the mode's ten concatenated 4x4
-  diagonal interleavers, and the take ends with the idle NUL and one start bit. The NUL is not
-  decoration: a Varicode code may end in zeros (every digit does), so zero padding after the text
-  cannot say where the last code ended - `5` followed by padding reads as `<`. A character that is
-  always sent, plus the one start bit that lets it be framed, does say so.
+  diagonal interleavers, the tone index is binary rather than the mode's Gray code, and the take ends
+  with the idle NUL and one start bit. The NUL is not decoration: a Varicode code may end in zeros
+  (every digit does), so zero padding after the text cannot say where the last code ended - `5`
+  followed by padding reads as `<`. A character that is always sent, plus the one start bit that lets
+  it be framed, does say so.
+
+The alphabet, the code, the interleaver, the Viterbi decoder and the framer are in `mfsk_common.c`
+since MFSK8 was added, shared with that member so the two tables measure one coding. The extraction was
+checked by rerunning this table: every row came out with the same numbers, and the rows are pinned from
+below as well as from above, so a silent change in the shared code would have been caught here anyway.
 
 Measured on a 26 character message at 12 kHz, SNR quoted over the whole 12 kHz band. Every noise
 row is the mean of five seeds, with the seed range in parentheses:
@@ -1509,6 +1517,148 @@ inventing text where nothing was sent.
 The max side of these rows is not derived and does not pretend to be: it is a ceiling - 70, 100,
 110 and 130 % - set above the mean of the row's own five draws (the check is on the mean, not on a
 draw), so a row that gets *worse* fails before it can pass as noise.
+
+## MFSK8, `make -C support/digi mfsk8`
+
+The name counts the symbol rate and not the tones: MFSK8 is **thirty-two** tones 7.8125 Hz apart, one
+tone per symbol at 7.8125 baud, so a symbol is 128 ms and five bits and the signal is 250 Hz wide.
+Murray Greenman ZL1BPU's page for the two modes is the source for all of that - MFSK16 and MFSK8 are
+"a single carrier of constant amplitude ... stepped (between 16 or 32 tone frequencies respectively)",
+and "MFSK tone spacing is in both cases equal to the symbol rate (15.625 Hz and 7.8125 Hz)" - and it is
+the page that says what the mode is for: "MFSK8 has improved sensitivity, but is very difficult to
+tune, and suffers more from Doppler. It is useful as the band fades out." Both halves of that sentence
+turn up in the table below as numbers, which is the point of having the second member of the family at
+all: one modem that is graded against another, on one ladder.
+
+Because spacing equals symbol rate, a symbol holds an integer number of cycles of every tone (the
+bench's base tone at 1 kHz does 128 cycles in 128 ms, and tone *k* does 128 + *k*), which is what makes
+the correlator over a whole symbol reject its neighbours completely. That is the same property MFSK16
+has at 64 ms and 768 samples, and the receiver below is the same receiver: `mfsk_common.c` holds the
+Varicode, the rate 1/2 constraint length 7 code, the interleaver, the Viterbi decoder, the framer and
+the tone geometry engine, and a member supplies only its five numbers - tone count, bits a symbol,
+spacing, base, samples a symbol. The extraction is checked rather than trusted: `make -C support/digi
+mfsk16` was run before and after it and every row of the MFSK16 table came out with the same numbers.
+
+Which parts are the mode's and which are the bench's, in the same plain terms as the MFSK16 section:
+
+* **the mode's**: 32 tones, spacing equal to the symbol rate at 7.8125 Hz, five bits a symbol, the
+  IZ8BLY Varicode with its `00` separators, and the code - "The FEC uses binary convolution to generate
+  two dibits per varicode bit. Rate R=1/2, Constraint Length K=7, Interleaver L=10 (40 bits). A matrix
+  interleaver is used. This is a standard NASA design."
+* **the bench's**: that interleaver. `L=10` is ten symbols, 40 bits of four and 50 of five, and the
+  bench's block is eight symbols of either - the same shortcut the MFSK16 section names - written as
+  five rows of eight read down the columns rather than the mode's diagonal pattern. Also the tone index
+  is binary rather than the mode's Gray code, so an error onto a neighbouring tone costs up to three of
+  the five bits instead of one and the tuning rows are pessimistic in exactly that way; there is no
+  trial decode in the reversed bit order, which is what the real receiver does to find the order; and
+  the take ends with the idle NUL plus one start bit, for the reason the MFSK16 section gives.
+
+Measured on a 25 character message at 12 kHz, SNR quoted over the whole 12 kHz band, every noise row
+the mean of five seeds with the range:
+
+| case | CER % | err/len | symbols heard |
+|---|---|---|---|
+| clean / 20 / 10 / 10 + QSB / 3 / -6 | 0.0 | 0/25 | 100.0 |
+| -12 dB | 0.0 (0.0-0.0) | 0/25 | 95.2 |
+| -16 dB | 0.0 (0.0-0.0) | 0/25 | 11.4 |
+| **-18 dB** | **0.0** (0.0-0.0) | 0/25 | 1.0 |
+| -20 dB | 16.8 (0.0-40.0) | 4.2/25 | 0.3 |
+| **-22 dB** | **96.8** (92.0-100.0) | 24.2/25 | 0.0 |
+| **-24 dB** | **98.4** (96.0-100.0) | 24.6/25 | 0.0 |
+| burst over 2 symbols (256 ms) | 0.0 (0.0-0.0) | 0/25 | 97.5 |
+| burst over 8 symbols (1024 ms) | **47.2** (44.0-48.0) | 11.8/25 | 89.9 |
+| tuning error +2 Hz (a quarter of a spacing) | 0.0 (0.0-0.0) | 0/25 | 100.0 |
+| tuning error +4 Hz (half a spacing) | **96.8** (96.0-100.0) | 24.2/25 | 6.6 |
+| tuning error +8 Hz (a whole spacing) | **96.0** (96.0-96.0) | 24.0/25 | 95.0 |
+| noise only, nothing transmitted | **100.0** (100.0-100.0) | 25/25 | 0.0 |
+
+Set the ladder against MFSK16's and the mode's reputation is measured rather than quoted:
+
+| | MFSK16 | MFSK8 |
+|---|---|---|
+| exact through | -16 dB | **-18 dB** |
+| first row that costs characters | -18 dB, 36.9 % | -20 dB, 16.8 % |
+| the cliff | -20 dB, 86.9 % | -22 dB, 96.8 % |
+| tuning: half a spacing off | +8 Hz, 93.1 % wrong | +4 Hz, 96.8 % wrong |
+| take for the same message | 6.7 s | 10.2 s |
+| 2.5 kHz shaped channel, median draw | -13.5 dB, 7.7 % | -16.5 dB, 28.0 % |
+
+Two dB of sensitivity, for one and a half times the airtime and half the tuning tolerance: the +4 Hz
+row is a third of what MFSK16's half-spacing row is, in hertz. At -18 dB the winning tone holds more
+than half the energy in 1.0 % of symbols - which means the tone decisions are nearly all noise - and
+the message still comes back exactly, because a five bit symbol that is wrong is corrected across the
+block. That is the code doing the work and not the filter.
+
+The burst row is not the same hole in the same time: eight symbols of MFSK8 is 1024 ms and 40 coded
+bits, against MFSK16's 512 ms and 32, so it damages a quarter more of a slower stream and costs 47.2 %
+against 26.9 %. The two symbols of the row above it is 256 ms of signal erased and nothing lost, which
+is the interleaver in both modes.
+
+### Where its floors come from
+
+Six rows have to keep failing, and each floor is the lower one sided 95 % bound of the mean of the five
+draws the row was measured with (`floor_from_seeds`, t = 2.132 standard errors), exactly as MFSK16's are:
+
+`MFSK_PERSEED=1 ./digi_bench mfsk8` prints the draws as they are measured, which is how the first
+column below was got and how it gets re-measured.
+
+| row | five draws, CER % | mean | s.e. | floor |
+|---|---|---|---|---|
+| snr -20 | 4.0, 0.0, 40.0, 8.0, 32.0 | 16.8 | 8.04 | **0.0** (the bound is -0.3) |
+| snr -22 | 100.0, 100.0, 100.0, 92.0, 92.0 | 96.8 | 1.96 | 92.6 |
+| snr -24 | 100.0, 100.0, 96.0, 96.0, 100.0 | 98.4 | 0.98 | 96.3 |
+| burst 8 symbols | 48.0, 44.0, 48.0, 48.0, 48.0 | 47.2 | 0.80 | 45.5 |
+| tone +4 Hz | 96.0, 96.0, 100.0, 96.0, 96.0 | 96.8 | 0.80 | 95.1 |
+| tone +8 Hz | 96.0 five times | 96.0 | 0.0 | 96.0 |
+| noise only | 100.0 five times | 100.0 | 0.0 | 100.0 |
+
+The -20 dB row is MFSK8's version of MFSK16's -18 dB row and lands in the same trap: one draw of the
+five is exact and one costs 40 %, the spread is wider than the mean, so the bound is -0.3 % and the
+floor prints as 0.0. That says something about the mode rather than about the rule - at -20 dB a 25
+character take is right at the point where the code either holds the whole message or loses it - and
+the failure below the cliff is carried by -22 and -24 dB, whose spreads are 8 % and 4 %. The +8 Hz row
+has no spread at all: five draws, 96.0 % each, so its floor is its mean and any receiver that got
+better at being deaf to a full tone spacing of error fails here.
+
+The rows above the cliff carry the opposite promise, and they are the real result of this section:
+clean, 20, 10, 10 + QSB, 3, -6, -12, -16 and -18 dB are all limited to 0.0 %, as are "burst 2 symbols"
+and "tone +2 Hz". A build that loses the two dB that put this mode's -18 row above MFSK16's has to fail
+on one of those eleven rows.
+
+Over the shaped 2.5 kHz channel (`floors-2k5`, twelve seeds a point) the whole ladder moves down by
+about the same two dB the white noise ladder did: exact on every draw through -15.0 dB, first damage at
+-15.5 (0.0..24.0), median 16.0 % at -16.0 and 28.0 % at -16.5, where MFSK16's median is already 7.7 %
+at -13.5. Four points are pinned by `floors-2k5-check` at -11.2, -13.2, -15.2 and -17.2 dB, so the
+coast is a checked measurement here too, and the arithmetic again gives the onset rather than the
+curve: -17.2 dB of shaped channel is where the 6.8 dB map puts the 12 kHz -24 dB row, and the median
+draw there costs 56.0 % rather than the white noise row's 98.4 %.
+
+The path memory question the MFSK16 section asks is the same one here and it is closer to its limit:
+300 maximum length characters are 3620 information bits, which is 3620 trellis steps against the
+`MF_MAX_STEPS` of 4096 the shared engine sizes for, and 2.22 M samples of audio. `make -C support/digi
+test` generates that take and decodes it back to the same 300 characters, so the number is a measurement
+and not an assumption about the ceiling.
+
+MFSK8 is graded, not wired: it is a host reference modem. A recording path exists -
+`./digi_bench mfsk8-wav take.wav [expected] [max CER]`, and `record-check` writes a take with a 0.75 s
+lead and a second that starts half a symbol in, loads both back through the file reader, trims by their
+own level, searches one symbol for the start and decodes with 0.0 % character error - but the modem
+behind it is whole-buffer: it correlates over a whole 1536 sample symbol and fits one phase for a whole
+take, which is not what a sample-at-a-time receiver in the audio path can do. `drivers/digi/mfsk8_rx.c`
+would be the port, and it is the same port MFSK16 needs; see *Which modem is where*.
+
+One thing the port cannot inherit from the gate: **the shape test cannot tell the two members apart.**
+That is a measurement and not an assumption - a clean MFSK16 take is 235 Hz wide at 1122 Hz with fill
+0.48, a clean MFSK8 take is 231 Hz at 1130 Hz with fill 0.40, and `gate-check` prints
+`accepted by: MFSK16 MFSK8` for both of them. A grid spacing measure was tried and dropped: at the one
+hertz bin these windows give, MFSK8's tones are spaced about as far apart as each one is wide, so the
+spectrum has no comb left to find and the measure returned the same number for every mode in the bench.
+What separates them is the modem, and that is checked: `make -C support/digi test` runs a MFSK16 take
+through the MFSK8 receiver and back, and asserts that neither returns the text the other was sent (it
+prints `N v hio,nb` and `e e eeteertt iette t9tDtePt srjei`, which is the confident gibberish the gate
+exists to keep off the operator's screen, and it is refused by being wrong text rather than by being
+refused shape). So a MFSK8 capture is gated as "an MFSK of some kind", and the CER against the expected
+text is what names which.
 
 ## Olivia, `make -C support/digi olivia`
 
@@ -1660,12 +1810,19 @@ of the mode, and every row of `gate-check` fails.
 |---|---|---|---|---|
 | NAVTEX | 186 | 1700 | 0.26 | +3 dB |
 | MFSK16 | 258 | 1123 | 0.38 | +3 dB |
+| MFSK8 | 231 | 1130 | 0.40 | +3 dB, and by MFSK16's box too |
 | Olivia 16/500 | 1121 | 1573 | 0.46 | +3 dB |
 | Hell 122.5 | 107 | 1154 | 0.06 | +3 dB |
 | RTTY | 176 | 1702 | 0.29 | not gated |
 
-Each mode has a box in width, centre and fill fraction, and the boxes are disjoint except that
-NAVTEX and RTTY overlap badly: RTTY's two tones at 170 Hz spacing are 4 bins wide out of a measured
+Each mode has a box in width, centre and fill fraction. The boxes are disjoint except twice over:
+NAVTEX and RTTY overlap badly, and MFSK16 and MFSK8 are the same box, because they are the same shape
+- a clean MFSK16 take measures 235 Hz at 1122 with fill 0.48 and a clean MFSK8 take 231 Hz at 1130 with
+fill 0.40, and the MFSK8 section above explains why no spectral measure can separate 15.625 Hz tone spacing
+from 7.8125 Hz at a one hertz bin. `gate-check` therefore prints `accepted by: MFSK16 MFSK8`
+for either take, and `gate_shape_gate()` treats boxes of one family as accepting each other (see
+`gate_same_family()`); which member a take is gets decided by the decode, and `make -C support/digi
+test` asserts that neither member returns the other's text. RTTY is what the other overlap looks like: RTTY's two tones at 170 Hz spacing are 4 bins wide out of a measured
 176, which is the shape of a single tone. It is therefore not gated at all - it already has
 `capture-check`, which is mode-specific and never calls a modem, and a gate that also refused
 RTTY would refuse RTTY.
@@ -1680,7 +1837,7 @@ message naming the mode it does look like.
 
 What the gate does not do: it cannot tell a real transmission from a synthetic one, since that is
 `capture-check`'s job and only RTTY has it; it cannot tell Olivia 16/500 from Olivia 8/1000, whose
-shape is the same box; and it is not a demodulator, which is why `gate-check` asserts nothing about
+shape is the same box, and it cannot tell MFSK16 from MFSK8; and it is not a demodulator, which is why `gate-check` asserts nothing about
 what any modem says.
 
 ## Streaming SITOR-B, `./digi_bench sitor-stream`
@@ -2450,7 +2607,7 @@ message, the negative control that tells the receiver the other symbol speed so 
 fail (`break-rx`), the shift setting curve, the tuning error sweep, the recorded DDK2 fixture and
 the per-character check of that take (`make -C support/digi rtty-ddk2` and `fixture-align`), the
 two-path sweep (`rtty-multipath`), the transmitter's keying through the gate (`tx-check`), the four
-reference modems: NAVTEX, Hellschreiber, MFSK16 and Olivia, and the recording paths for the four of
+reference modems: NAVTEX, Hellschreiber, MFSK16, MFSK8 and Olivia, and the recording paths for the five of
 them through a WAV with a lead (`record-check`), the capture decoder's self test, a built
 conformant stream that has to walk, ten streams that have to be refused and a recorder's answer that
 has to agree with the stream it came from (`oracle-check`, which needs no WebSDR client), the gate

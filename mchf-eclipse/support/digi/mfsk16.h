@@ -8,15 +8,12 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "arm_math.h"
+#include "mfsk_common.h"
 
-typedef struct
-{
-    unsigned symbols;         // symbols read
-    unsigned tones_ok;        // symbols whose winning tone held more than half the energy
-    unsigned bits;            // coded bits read
-    unsigned viterbi_bits;    // decoded information bits
-    unsigned characters;      // Varicode characters framed out of them
-} mfsk16_result_t;
+// The measurements one take through a MFSK member produces. It is the family's struct, not this
+// member's - see mfsk_common.h - and the name is kept because every row of the MFSK16 table, the
+// recording path and the README are written in terms of it.
+typedef mfsk_result_t mfsk16_result_t;
 
 // Text to audio at 12 kHz: 16 tones 15.625 Hz apart from 1 kHz up, 15.625 Bd, one tone per symbol.
 // `tune_hz` moves the tone grid, which is where a tuning error enters this mode.

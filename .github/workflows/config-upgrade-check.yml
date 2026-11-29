@@ -190,11 +190,18 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi hell
 
-      # The two tone-set modes are the same ladder of cases, so the steps check the tone grid and
-      # the coding separately: MFSK16's interleaver, Olivia's pair redundancy.
+      # The tone-set modes are the same ladder of cases, so the steps check the tone grid and the
+      # coding separately: MFSK16's interleaver, Olivia's pair redundancy.
       - name: Run the MFSK16 reference modem
         working-directory: mchf-eclipse
         run: make -C support/digi mfsk16
+
+      # MFSK8 is the same code and alphabet with 32 tones 7.8125 Hz apart at 7.8125 Bd, so this step
+      # is only about the modulation: it is where a change to the shared coding shows up as a mode
+      # that lost its two dB of sensitivity, or as one that stopped surviving a 256 ms burst.
+      - name: Run the MFSK8 reference modem
+        working-directory: mchf-eclipse
+        run: make -C support/digi mfsk8
 
       - name: Run the Olivia reference modem
         working-directory: mchf-eclipse
@@ -204,7 +211,7 @@ jobs:
       # recording does. This one writes each mode's own take with a 0.75 s lead into a WAV, loads it
       # back through the file reader, trims it by its own level, searches one symbol for the start
       # and decodes it; Hell's PGM is read back and compared with the picture the generator drew, so
-      # a misplaced or malformed raster fails. The four recording verbs were only ever run by hand,
+      # a misplaced or malformed raster fails. These recording verbs were only ever run by hand,
       # which is the gap that let rtty-multipath fail unnoticed.
       - name: Run the recording paths through a WAV with a lead
         working-directory: mchf-eclipse

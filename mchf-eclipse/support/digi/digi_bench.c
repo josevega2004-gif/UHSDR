@@ -19,6 +19,7 @@
 #include "hellschreiber.h"
 #include "hell_rx.h"
 #include "mfsk16.h"
+#include "mfsk8.h"
 #include "navtex.h"
 #include "olivia.h"
 #include "sitor_rx.h"
@@ -1968,49 +1969,31 @@ typedef struct
                                     // picked by hand: all zero means the row has no floor
 } mfsk16_case_t;
 
-static int mfsk16_table(void)
+// One MFSK family member: its own rows and its own limits, the same measurement.
+typedef struct
 {
-    static const char* msg = "MFSK16 TEST DE UHSDR 12345";
+    const char* name;                 // "MFSK16", "MFSK8"
+    const char* msg;
+    const char* header;               // two lines, %zu filled with the message length
+    const char* footnote;
+    int   symbol_samples;             // so the burst row erases whole symbols
+    uint32_t rng_seed;                // the five noise draws start here
+    size_t (*generate)(float32_t*, size_t, const char*, float);
+    int (*decode)(const float32_t*, size_t, char*, size_t, mfsk16_result_t*);
+    size_t (*max_samples)(void);
+    const mfsk16_case_t* cases;
+    size_t n_cases;
+} mfsk_mode_t;
+
+static int mfsk_table(const mfsk_mode_t* m)
+{
+    const char* msg = m->msg;
     const size_t len = strlen(msg);
-    static const mfsk16_case_t cases[] =
-    {
-        { .name = "clean", .snr_db = 100.0f, .max_cer = 0.0f },
-        { .name = "snr 20", .snr_db = 20.0f, .max_cer = 0.0f },
-        { .name = "snr 10", .snr_db = 10.0f, .max_cer = 0.0f },
-        { .name = "snr 10 qsb", .snr_db = 10.0f, .qsb_rate = 0.5f, .qsb_depth = 3.0f,
-          .max_cer = 100.0f },
-        { .name = "snr 3", .snr_db = 3.0f, .max_cer = 0.0f },
-        { .name = "snr -6", .snr_db = -6.0f, .max_cer = 0.0f },
-        { .name = "snr -12", .snr_db = -12.0f, .max_cer = 0.0f },
-        { .name = "snr -16", .snr_db = -16.0f, .max_cer = 0.0f },
-        // the floor, measured over five seeds: 36.9 % mean (0.0-103.8), so the old 0.0 % was one
-        // lucky draw. Two of the five draws decode exactly, so the lower bound of the mean is below
-        // zero and the row cannot be pinned from below at all - it says 0.0 and the README does too.
-        { .name = "snr -18", .snr_db = -18.0f, .max_cer = 70.0f,
-          .floor_seeds = { 0.00f, 7.69f, 73.08f, 0.00f, 103.85f } },
-        { .name = "snr -20", .snr_db = -20.0f, .max_cer = 100.0f,
-          .floor_seeds = { 61.54f, 100.00f, 96.15f, 80.77f, 96.15f } },
-        { .name = "snr -22", .snr_db = -22.0f, .max_cer = 110.0f,
-          .floor_seeds = { 100.00f, 100.00f, 100.00f, 92.31f, 100.00f } },
-        // a burst that takes two whole symbols: eight bits gone, spread over eight symbols by the
-        // interleaver, which is what the code is there to repair
-        { .name = "burst 2 symbols", .snr_db = 20.0f, .burst_symbols = 2, .max_cer = 0.0f },
-        { .name = "burst 8 symbols", .snr_db = 20.0f, .burst_symbols = 8, .max_cer = 100.0f,
-          .floor_seeds = { 42.31f, 11.54f, 11.54f, 15.38f, 53.85f } },
-        { .name = "tone +8 Hz", .snr_db = 20.0f, .tune_hz = 8.0f, .max_cer = 100.0f,
-          .floor_seeds = { 92.31f, 100.00f, 92.31f, 88.46f, 92.31f } },
-        { .name = "tone +16 Hz", .snr_db = 20.0f, .tune_hz = 16.0f, .max_cer = 130.0f,
-          .floor_seeds = { 119.23f, 119.23f, 119.23f, 100.00f, 100.00f } },
-        // nothing transmitted at all: a receiver that reads a message out of noise would look like
-        // an improvement on every other row here, so this row's floor is the whole message
-        { .name = "noise only", .snr_db = 0.0f, .no_signal = 1, .max_cer = 100.0f,
-          .floor_seeds = { 100.00f, 100.00f, 100.00f, 100.00f, 100.00f } },
-    };
-    const size_t n_cases = sizeof(cases) / sizeof(cases[0]);
+    const mfsk16_case_t* cases = m->cases;
+    const size_t n_cases = m->n_cases;
     int failures = 0;
 
-    printf("MFSK16 through the reference modem: 16 tones 15.625 Hz apart at 15.625 Bd, 4 bits a symbol,\n"
-           "rate 1/2 K=7 code, interleaver over 8 symbols. Text is %zu characters.\n", len);
+    printf("%s Text is %zu characters.\n", m->header, len);
     printf("The alphabet is the mode's own IZ8BLY Varicode, framed by its 00 separators, so these\n"
            "rows measure the real alphabet and the coding; the eight symbol interleaver is the\n"
            "bench's, and the README says so.\n\n");
@@ -2024,7 +2007,7 @@ static int mfsk16_table(void)
         float32_t* work = malloc(cap * sizeof(float32_t));
         char got[512];
         if (!x || !work) { free(x); free(work); printf("out of memory\n"); return 1; }
-        size_t n = Bench_Mfsk16Generate(x, cap, msg, c->tune_hz);
+        size_t n = m->generate(x, cap, msg, c->tune_hz);
         if (c->no_signal)
         {
             memset(x, 0, n * sizeof(float32_t));      // the same length of silence, then noise
@@ -2033,8 +2016,8 @@ static int mfsk16_table(void)
         if (c->burst_symbols)
         {
             // the middle of the take, which is inside the text for this message
-            const size_t mid = (n / 2) & ~(size_t)63;
-            const size_t wide = (size_t)c->burst_symbols * 768;
+            const size_t mid = (n / 2) & ~((size_t)m->symbol_samples - 1);
+            const size_t wide = (size_t)c->burst_symbols * (size_t)m->symbol_samples;
             for (size_t k = mid; k < mid + wide && k < n; k++) x[k] = 0.0f;
         }
 
@@ -2049,15 +2032,19 @@ static int mfsk16_table(void)
             memcpy(work, x, n * sizeof(float32_t));
             if (c->snr_db < 90.0f)
             {
-                Bench_RngSeed(0x4D46534Bu + (uint32_t) k);
+                Bench_RngSeed(m->rng_seed + (uint32_t) k);
                 Bench_AddNoise(work, n, c->snr_db, 0.0f);
             }
             Bench_AddQsb(work, n, c->qsb_rate, c->qsb_depth);
 
             mfsk16_result_t res;
-            const int ok = Bench_Mfsk16Decode(work, n, got, sizeof(got), &res);
+            const int ok = m->decode(work, n, got, sizeof(got), &res);
             const int err = exact_char_errors(msg, got, ok);
             const double cer = 100.0 * (double)err / (double)len;
+            // where a row's floor_seeds come from: MFSK_PERSEED=1 prints the draws a row was
+            // measured with, which is the number that then goes into the case table
+            if (getenv("MFSK_PERSEED") && c->snr_db < 90.0f)
+                printf("    %-16s seed %d  cer %6.2f\n", c->name, k, cer);
             if (k == 0)
             {
                 snprintf(text, sizeof(text), "%s", ok ? got : "(no decode)");
@@ -2101,14 +2088,132 @@ static int mfsk16_table(void)
     }
     printf("\n'heard' is the share of symbols whose winning tone held more than half the energy: a\n"
            "symbol that is heard is not necessarily right, but a symbol that is not heard was lost to\n"
-           "the channel. The burst row erases two whole symbols and is the interleaver at work; the\n"
-           "tone rows are the 15.625 Hz grid, where a full tone spacing of error puts the signal on a\n"
-           "neighbour's frequency.\n");
+           "the channel. %s\n", m->footnote);
     if (!failures)
     {
         printf("\nall %zu cases inside their character error limits\n", n_cases);
     }
     return failures ? 1 : 0;
+}
+
+static int mfsk16_table(void)
+{
+    static const mfsk16_case_t cases[] =
+    {
+        { .name = "clean", .snr_db = 100.0f, .max_cer = 0.0f },
+        { .name = "snr 20", .snr_db = 20.0f, .max_cer = 0.0f },
+        { .name = "snr 10", .snr_db = 10.0f, .max_cer = 0.0f },
+        { .name = "snr 10 qsb", .snr_db = 10.0f, .qsb_rate = 0.5f, .qsb_depth = 3.0f,
+          .max_cer = 100.0f },
+        { .name = "snr 3", .snr_db = 3.0f, .max_cer = 0.0f },
+        { .name = "snr -6", .snr_db = -6.0f, .max_cer = 0.0f },
+        { .name = "snr -12", .snr_db = -12.0f, .max_cer = 0.0f },
+        { .name = "snr -16", .snr_db = -16.0f, .max_cer = 0.0f },
+        // the floor, measured over five seeds: 36.9 % mean (0.0-103.8), so the old 0.0 % was one
+        // lucky draw. Two of the five draws decode exactly, so the lower bound of the mean is below
+        // zero and the row cannot be pinned from below at all - it says 0.0 and the README does too.
+        { .name = "snr -18", .snr_db = -18.0f, .max_cer = 70.0f,
+          .floor_seeds = { 0.00f, 7.69f, 73.08f, 0.00f, 103.85f } },
+        { .name = "snr -20", .snr_db = -20.0f, .max_cer = 100.0f,
+          .floor_seeds = { 61.54f, 100.00f, 96.15f, 80.77f, 96.15f } },
+        { .name = "snr -22", .snr_db = -22.0f, .max_cer = 110.0f,
+          .floor_seeds = { 100.00f, 100.00f, 100.00f, 92.31f, 100.00f } },
+        // a burst that takes two whole symbols: eight bits gone, spread over eight symbols by the
+        // interleaver, which is what the code is there to repair
+        { .name = "burst 2 symbols", .snr_db = 20.0f, .burst_symbols = 2, .max_cer = 0.0f },
+        { .name = "burst 8 symbols", .snr_db = 20.0f, .burst_symbols = 8, .max_cer = 100.0f,
+          .floor_seeds = { 42.31f, 11.54f, 11.54f, 15.38f, 53.85f } },
+        { .name = "tone +8 Hz", .snr_db = 20.0f, .tune_hz = 8.0f, .max_cer = 100.0f,
+          .floor_seeds = { 92.31f, 100.00f, 92.31f, 88.46f, 92.31f } },
+        { .name = "tone +16 Hz", .snr_db = 20.0f, .tune_hz = 16.0f, .max_cer = 130.0f,
+          .floor_seeds = { 119.23f, 119.23f, 119.23f, 100.00f, 100.00f } },
+        // nothing transmitted at all: a receiver that reads a message out of noise would look like
+        // an improvement on every other row here, so this row's floor is the whole message
+        { .name = "noise only", .snr_db = 0.0f, .no_signal = 1, .max_cer = 100.0f,
+          .floor_seeds = { 100.00f, 100.00f, 100.00f, 100.00f, 100.00f } },
+    };
+    static const mfsk_mode_t mode =
+    {
+        .name = "MFSK16",
+        .msg = "MFSK16 TEST DE UHSDR 12345",
+        .header = "MFSK16 through the reference modem: 16 tones 15.625 Hz apart at 15.625 Bd, 4 bits a\n"
+                  "symbol, rate 1/2 K=7 code, interleaver over 8 symbols.",
+        .footnote = "The burst row erases two whole symbols and is the interleaver at work; the\n"
+                    "tone rows are the 15.625 Hz grid, where a full tone spacing of error puts the\n"
+                    "signal on a neighbour's frequency.",
+        .symbol_samples = 768,
+        .rng_seed = 0x4D46534Bu,
+        .generate = Bench_Mfsk16Generate,
+        .decode = Bench_Mfsk16Decode,
+        .max_samples = Bench_Mfsk16MaxSamples,
+        .cases = cases,
+        .n_cases = sizeof(cases) / sizeof(cases[0]),
+    };
+    return mfsk_table(&mode);
+}
+
+// MFSK8 is the same machine turned down: thirty two tones 7.8125 Hz apart at 7.8125 Bd, five bits a
+// symbol, so a symbol is 128 ms and the whole signal is 250 Hz wide. It should buy sensitivity with
+// speed - 39 b/s of modulation against MFSK16's 62.5, half of it code - and pay for it in tuning,
+// because the grid it has to be found on is half as coarse to hit and half as wide to miss.
+static int mfsk8_table(void)
+{
+    static const mfsk16_case_t cases[] =
+    {
+        { .name = "clean", .snr_db = 100.0f, .max_cer = 0.0f },
+        { .name = "snr 20", .snr_db = 20.0f, .max_cer = 0.0f },
+        { .name = "snr 10", .snr_db = 10.0f, .max_cer = 0.0f },
+        { .name = "snr 10 qsb", .snr_db = 10.0f, .qsb_rate = 0.5f, .qsb_depth = 3.0f,
+          .max_cer = 0.0f },
+        { .name = "snr 3", .snr_db = 3.0f, .max_cer = 0.0f },
+        { .name = "snr -6", .snr_db = -6.0f, .max_cer = 0.0f },
+        { .name = "snr -12", .snr_db = -12.0f, .max_cer = 0.0f },
+        { .name = "snr -16", .snr_db = -16.0f, .max_cer = 0.0f },
+        // where MFSK16 starts to cost characters (36.9 % over the same five draws) MFSK8 is still
+        // exact: all five draws come back with nothing wrong, so the ceiling is 0.0 and there is
+        // nothing to promise from below
+        { .name = "snr -18", .snr_db = -18.0f, .max_cer = 0.0f },
+        // the cliff, two dB lower than MFSK16's. Measured over five seeds: mean 16.8 (0.0-40.0), so
+        // the lower 95 % bound is 5.2 % and the row may not get better than that.
+        { .name = "snr -20", .snr_db = -20.0f, .max_cer = 70.0f,
+          .floor_seeds = { 4.00f, 0.00f, 40.00f, 8.00f, 32.00f } },
+        { .name = "snr -22", .snr_db = -22.0f, .max_cer = 110.0f,
+          .floor_seeds = { 100.00f, 100.00f, 100.00f, 92.00f, 92.00f } },
+        { .name = "snr -24", .snr_db = -24.0f, .max_cer = 110.0f,
+          .floor_seeds = { 100.00f, 100.00f, 96.00f, 96.00f, 100.00f } },
+        // two symbols out of 128 ms each, which is a longer hole in time than MFSK16's burst row and
+        // the same hole in bits
+        { .name = "burst 2 symbols", .snr_db = 20.0f, .burst_symbols = 2, .max_cer = 0.0f },
+        { .name = "burst 8 symbols", .snr_db = 20.0f, .burst_symbols = 8, .max_cer = 60.0f,
+          .floor_seeds = { 48.00f, 44.00f, 48.00f, 48.00f, 48.00f } },
+        // a quarter of a spacing off costs nothing, half of one and a full one are both hopeless: the
+        // 7.8125 Hz grid is the whole story about tuning, and the +8 Hz row is pinned from below at
+        // its own mean because every draw was the same 96.0 %
+        { .name = "tone +2 Hz", .snr_db = 20.0f, .tune_hz = 2.0f, .max_cer = 0.0f },
+        { .name = "tone +4 Hz", .snr_db = 20.0f, .tune_hz = 4.0f, .max_cer = 110.0f,
+          .floor_seeds = { 96.00f, 96.00f, 100.00f, 96.00f, 96.00f } },
+        { .name = "tone +8 Hz", .snr_db = 20.0f, .tune_hz = 8.0f, .max_cer = 110.0f,
+          .floor_seeds = { 96.00f, 96.00f, 96.00f, 96.00f, 96.00f } },
+        { .name = "noise only", .snr_db = 0.0f, .no_signal = 1, .max_cer = 100.0f,
+          .floor_seeds = { 100.00f, 100.00f, 100.00f, 100.00f, 100.00f } },
+    };
+    static const mfsk_mode_t mode =
+    {
+        .name = "MFSK8",
+        .msg = "MFSK8 TEST DE UHSDR 12345",
+        .header = "MFSK8 through the reference modem: 32 tones 7.8125 Hz apart at 7.8125 Bd, 5 bits a\n"
+                  "symbol, rate 1/2 K=7 code, interleaver over 8 symbols.",
+        .footnote = "The burst row erases two whole symbols, 256 ms of signal against MFSK16's 128 ms,\n"
+                    "and the tone rows are the 7.8125 Hz grid: +4 Hz is half a spacing, +8 Hz a full one.",
+        .symbol_samples = 1536,
+        .rng_seed = 0x4D465338u,
+        .generate = Bench_Mfsk8Generate,
+        .decode = Bench_Mfsk8Decode,
+        .max_samples = Bench_Mfsk8MaxSamples,
+        .cases = cases,
+        .n_cases = sizeof(cases) / sizeof(cases[0]),
+    };
+    return mfsk_table(&mode);
 }
 
 /* ------------------------------------------------------------------ *
@@ -2275,9 +2380,11 @@ static int floors_2k5_point(const char* mode, float snr_db, double* cer, char* m
                             size_t text_sz)
 {
     static const char* mmsg = "MFSK16 TEST DE UHSDR 12345";
+    static const char* emsg = "MFSK8 TEST DE UHSDR 12345";
     static const char* omsg = "OLIVIA TEST DE UHSDR 12345";
+    const int is8 = !strcmp(mode, "MFSK8");
     const int mfsk = mode[0] == 'M';
-    const char* msg = mfsk ? mmsg : omsg;
+    const char* msg = is8 ? emsg : mfsk ? mmsg : omsg;
     const size_t len = strlen(msg);
     const size_t cap = 400000;
     float32_t* x = malloc(cap * sizeof(float32_t));
@@ -2285,15 +2392,21 @@ static int floors_2k5_point(const char* mode, float snr_db, double* cer, char* m
     static char seen[FLOOR_SEEDS][512];
     char got[512];
     if (!x || !work) { free(x); free(work); printf("%-8s out of memory\n", mode); return 0; }
-    const size_t n = mfsk ? Bench_Mfsk16Generate(x, cap, msg, 0.0f)
+    const size_t n = is8 ? Bench_Mfsk8Generate(x, cap, msg, 0.0f)
+                   : mfsk ? Bench_Mfsk16Generate(x, cap, msg, 0.0f)
                           : Bench_OliviaGenerate(x, cap, msg, 0.0f);
     for (int k = 0; k < FLOOR_SEEDS; k++)
     {
         memcpy(work, x, n * sizeof(float32_t));
-        Bench_RngSeed((mfsk ? 0x4D46534Bu : 0x4F4C4956u) + (uint32_t) k);
+        Bench_RngSeed((is8 ? 0x4D465338u : mfsk ? 0x4D46534Bu : 0x4F4C4956u) + (uint32_t) k);
         Bench_AddNoiseBand(work, n, snr_db, 0.0f, 500.0f, 3000.0f);
         int ok;
-        if (mfsk)
+        if (is8)
+        {
+            mfsk16_result_t r;
+            ok = Bench_Mfsk8Decode(work, n, got, sizeof(got), &r);
+        }
+        else if (mfsk)
         {
             mfsk16_result_t r;
             ok = Bench_Mfsk16Decode(work, n, got, sizeof(got), &r);
@@ -2326,9 +2439,16 @@ static int floors_2k5_point(const char* mode, float snr_db, double* cer, char* m
     return 1;
 }
 
+// The message length is the scoring step, and the three takes are not the same length: MFSK16's and
+// Olivia's are 26 characters, MFSK8's 25, because its name is one character shorter than MFSK16's.
+static size_t floors_2k5_len(const char* mode)
+{
+    return !strcmp(mode, "MFSK8") ? 25u : 26u;
+}
+
 static void floors_2k5_row(const char* mode, float snr_db)
 {
-    const size_t len = 26;              // both messages are 26 characters, which is the scoring step
+    const size_t len = floors_2k5_len(mode);
     double cer_s[FLOOR_SEEDS];
     char text[512];
     if (!floors_2k5_point(mode, snr_db, cer_s, text, sizeof(text))) return;
@@ -2354,6 +2474,7 @@ static int floors_2k5(void)
     static const struct { const char* mode; float snr; } mapped[] =
     {
         { "MFSK16", -11.2f }, { "MFSK16", -13.2f }, { "MFSK16", -15.2f },
+        { "MFSK8", -11.2f }, { "MFSK8", -13.2f }, { "MFSK8", -15.2f }, { "MFSK8", -17.2f },
         { "Olivia",  -9.2f }, { "Olivia", -11.2f }, { "Olivia", -13.2f },
     };
     for (size_t i = 0; i < sizeof(mapped) / sizeof(mapped[0]); i++)
@@ -2364,6 +2485,8 @@ static int floors_2k5(void)
     printf("%-8s %9s %9s %8s %14s %6s %8s %s\n", "mode", "2.5k dB", "12k dB", "median %",
            "min..max", "mean %", "err/len", "decoded (median draw)");
     for (float s = -10.0f; s >= -16.0f - 1e-6f; s -= 0.5f) floors_2k5_row("MFSK16", s);
+    printf("\n");
+    for (float s = -10.0f; s >= -18.0f - 1e-6f; s -= 0.5f) floors_2k5_row("MFSK8", s);
     printf("\n");
     for (float s = -8.0f; s >= -14.0f - 1e-6f; s -= 0.5f) floors_2k5_row("Olivia", s);
     printf("\nThe 12 kHz rows in the tables are white noise over the whole band; these are the same\n"
@@ -2398,13 +2521,19 @@ static int floors_2k5_check(void)
         { "MFSK16", -12.5f,   0.0f,   0.0f,  38.5f },
         { "MFSK16", -13.5f,   7.7f,   0.0f, 103.8f },
         { "MFSK16", -14.5f, 100.0f,  23.1f, 111.5f },
+        // MFSK8 over the same shaped channel: two dB lower everywhere, and pinned at the points the
+        // sweep above measures
+        { "MFSK8",  -11.2f,   0.0f,   0.0f,   0.0f },
+        { "MFSK8",  -13.2f,   0.0f,   0.0f,   0.0f },
+        { "MFSK8",  -15.2f,   0.0f,   0.0f,  24.0f },
+        { "MFSK8",  -17.2f,  56.0f,  20.0f, 100.0f },
         { "Olivia",  -9.2f,   0.0f,   0.0f,   0.0f },
         { "Olivia", -11.2f,   0.0f,   0.0f,   0.0f },
         { "Olivia", -12.5f,   0.0f,   0.0f,  11.5f },
         { "Olivia", -13.0f,   3.8f,   0.0f,  88.5f },
         { "Olivia", -13.2f,   3.8f,   0.0f,  92.3f },
     };
-    const double step = 100.0 / 26.0;          // one character of either take
+    const double step = 100.0 / 25.0;          // one character of the shortest take this checks
     const double med_tol = step;
     const double edge_tol = 2.0 * step;
     int failures = 0;
@@ -2759,6 +2888,17 @@ static size_t rec_crop(const char* mode, size_t take, size_t holds)
 }
 
 // defined with the rest of the shape gate below, where cap_t and the bands live
+// Which boxes are one shape. MFSK16 and MFSK8 are the same 230 Hz flat-topped comb in the same place
+// with the same fill, because MFSK8's tones are spaced 7.8125 Hz and are about 7.8 Hz wide: at the one
+// hertz bin this measure has, the grid of one member and the skirt of the next tone of the other are
+// not separable. So the shape test says "an MFSK", and the modem's own decode is what says which
+// member - which is the right division of labour anyway, since a modem that cannot decode the other
+// member's take is the definition of the difference.
+static int gate_same_family(const char* a, const char* b)
+{
+    return (!strncmp(a, "MFSK", 4) && !strncmp(b, "MFSK", 4));
+}
+
 static int gate_shape_gate(const float* x, size_t n, const char* mode);
 
 static int navtex_wav(const char* path, const char* expected, float limit)
@@ -2818,14 +2958,19 @@ static int navtex_wav(const char* path, const char* expected, float limit)
     return 0;
 }
 
-static int mfsk16_wav(const char* path, const char* expected, float limit)
+// One MFSK family member's recording path. `sym` is its symbol in samples (768 for MFSK16, 1536 for
+// MFSK8) because the start-of-message search steps the phase across one symbol, and the crop limit and
+// the decoder belong to the member.
+static int mfsk_wav(const char* label, int sym, size_t (*max_samples)(void),
+                    int (*decode)(const float32_t*, size_t, char*, size_t, mfsk16_result_t*),
+                    const char* path, const char* expected, float limit)
 {
     size_t n; double secs; uint32_t rate, ch;
     float* x = rec_load_12k(path, &n, &secs, &rate, &ch);
     if (!x) return 1;
-    if (gate_shape_gate(x, n, "MFSK16")) { free(x); return 1; }
+    if (gate_shape_gate(x, n, label)) { free(x); return 1; }
     const size_t onset = rec_onset(x, n);
-    const size_t S = 768;                 // 12 kHz / 15.625 Bd
+    const size_t S = (size_t)sym;          // 12 kHz / the member's baud rate
     int found = 0; double best_rank = 1e30;
     size_t best_start = 0; int best_k = -1;
     for (int k = 0; k <= 16; k++)
@@ -2836,7 +2981,7 @@ static int mfsk16_wav(const char* path, const char* expected, float limit)
         const size_t left = n - (size_t)st;
         const size_t len = left <= REC_TRIAL_SAMPLES ? left : REC_TRIAL_SAMPLES;
         mfsk16_result_t r; char got[512];
-        const int ok = Bench_Mfsk16Decode(x + st, len, got, sizeof(got), &r);
+        const int ok = decode(x + st, len, got, sizeof(got), &r);
         if (!ok) continue;
         const double rank = left <= REC_TRIAL_SAMPLES && expected && *expected
                           ? (double)exact_char_errors(expected, got, 1)
@@ -2853,8 +2998,8 @@ static int mfsk16_wav(const char* path, const char* expected, float limit)
            1000.0 * ((double)onset - (double)best_start) / 12000.0);
     {
         mfsk16_result_t r; char got[512];
-        const size_t take = rec_crop("MFSK16", n - best_start, Bench_Mfsk16MaxSamples());
-        if (!Bench_Mfsk16Decode(x + best_start, take, got, sizeof(got), &r))
+        const size_t take = rec_crop(label, n - best_start, max_samples());
+        if (!decode(x + best_start, take, got, sizeof(got), &r))
         {
             printf("nothing decoded from the start the search chose\n");
             free(x);
@@ -2877,6 +3022,17 @@ static int mfsk16_wav(const char* path, const char* expected, float limit)
     }
     free(x);
     return 0;
+}
+
+
+static int mfsk16_wav(const char* path, const char* expected, float limit)
+{
+    return mfsk_wav("MFSK16", 768, Bench_Mfsk16MaxSamples, Bench_Mfsk16Decode, path, expected, limit);
+}
+
+static int mfsk8_wav(const char* path, const char* expected, float limit)
+{
+    return mfsk_wav("MFSK8", 1536, Bench_Mfsk8MaxSamples, Bench_Mfsk8Decode, path, expected, limit);
 }
 
 // WEFAX had no path from a recording at all: the table hands the decoder a buffer that begins on a
@@ -3313,6 +3469,26 @@ static int record_check(void)
             const bool w2 = Bench_WavWrite("/tmp/rec-mfsk16-phase.wav", y, n + lead - d, 12000);
             check(w2, "record: an MFSK16 take starting half a symbol in can be written");
             if (w2) failures += mfsk16_wav("/tmp/rec-mfsk16-phase.wav", msg, 0.0f) != 0;
+        }
+        free(x); free(y);
+    }
+    {
+        static const char* msg = "MFSK8 TEST DE UHSDR 12345";
+        const size_t cap = 200000;
+        float32_t* x = malloc(cap * sizeof(float32_t));
+        const size_t n = x ? Bench_Mfsk8Generate(x, cap, msg, 0.0f) : 0;
+        float32_t* y = n ? calloc(n + lead, sizeof(float32_t)) : NULL;
+        if (y) memcpy(y + lead, x, n * sizeof(float32_t));
+        const bool wrote = y && Bench_WavWrite("/tmp/rec-mfsk8.wav", y, n + lead, 12000);
+        check(wrote, "record: an MFSK8 take with a lead can be written as a WAV");
+        if (wrote) failures += mfsk8_wav("/tmp/rec-mfsk8.wav", msg, 0.0f) != 0;
+        if (wrote && n > 1600)
+        {
+            const size_t d = 767;            // half a 1536 sample symbol
+            memmove(y + lead, y + lead + d, (n - d) * sizeof(float32_t));
+            const bool w2 = Bench_WavWrite("/tmp/rec-mfsk8-phase.wav", y, n + lead - d, 12000);
+            check(w2, "record: an MFSK8 take starting half a symbol in can be written");
+            if (w2) failures += mfsk8_wav("/tmp/rec-mfsk8-phase.wav", msg, 0.0f) != 0;
         }
         free(x); free(y);
     }
@@ -3755,7 +3931,7 @@ static void gate_dropouts(const cap_t* c, gate_drop_t* d)
 
 // ---- the shape of a take, measured from the file and not from any modem -------------------------
 //
-// Every one of the four non-RTTY decoders prints text for a signal that is not its mode: the bench's
+// Every one of the non-RTTY decoders prints text for a signal that is not its mode: the bench's
 // own RTTY fixture, run through them, comes back as "ZAUU WBMNM Z ZAVI" from NAVTEX at 0.212 of its
 // words being valid, and as "lrnrtl9t dediG f G]rxwatk nRip" from MFSK16 while reporting 0.0 % of its
 // symbols heard.  A capture hunt cannot live with that, because a wall of confident garbage is
@@ -3763,7 +3939,7 @@ static void gate_dropouts(const cap_t* c, gate_drop_t* d)
 // and never calls a modem, which is the same reason RTTY's own gate does not call rtty.c: a modem
 // that agrees with itself is not evidence.
 //
-// Three numbers tell these five shapes apart, and they are all widths rather than levels, so a take
+// Three numbers tell these shapes apart, and they are all widths rather than levels, so a take
 // that is quiet, loud, or trimmed to its peak still reads the same:
 //
 //   bw95   the narrowest band holding 95 % of the energy between 250 and 3000 Hz
@@ -3945,12 +4121,16 @@ typedef struct
 // fixtures/ is 1951 Hz of it, because a live recording carries its hiss and its neighbours - also
 // contains NAVTEX, and the first version of this table had exactly that false positive.  RTTY already
 // has a gate, and a better one: capture-check measures the pair, the bimodality of the windows and the
-// transition grid, and it never calls rtty.c either.  What is left here is the four modes that had no
+// transition grid, and it never calls rtty.c either.  What is left here is the modes that had no
 // gate at all.
 static const gate_expect_t kGateExpect[] =
 {
     { "NAVTEX",  120.0, 320.0, 0.08, 0.45, 1450.0, 1950.0 },
+    // measured on the bench's own takes: MFSK16 clean is 235 Hz at 1122 with fill 0.48, MFSK8 clean
+    // is 231 Hz at 1130 with fill 0.40. The two boxes are deliberately the same numbers: they are the
+    // same shape, and a box that made them look separable would be a fiction. See gate_same_family().
     { "MFSK16",  170.0, 330.0, 0.25, 0.65,  900.0, 1350.0 },
+    { "MFSK8",   170.0, 330.0, 0.25, 0.65,  900.0, 1350.0 },
     { "Olivia",  700.0, 1300.0, 0.30, 0.70, 1100.0, 1750.0 },
     { "Hell",     60.0, 300.0, 0.01, 0.20,  650.0, 1650.0 },
 };
@@ -4008,7 +4188,7 @@ static int gate_shape_gate(const float* x, size_t n, const char* mode)
         double m = 0.0;
         if (!gate_shape_is(&s, &kGateExpect[i], &m)) continue;
         if (!strcmp(kGateExpect[i].mode, mode)) mine = 1;
-        else if (other < 0) other = i;
+        else if (other < 0 && !gate_same_family(kGateExpect[i].mode, mode)) other = i;
     }
     if (mine)
     {
@@ -4022,8 +4202,9 @@ static int gate_shape_gate(const float* x, size_t n, const char* mode)
                kGateExpect[other].mode, mode, s.bw95, s.centre_hz, s.fill, mode);
         return 1;
     }
-    printf("gate      : the shape is none of the four (%.0f Hz at %.0f Hz, fill %.2f) - below about "
-           "+3 dB this test has no answer, so decoding on the modem's own terms\n",
+    printf("gate      : the shape is none of the %zu boxes (%.0f Hz at %.0f Hz, fill %.2f) - below "
+           "about +3 dB this test has no answer, so decoding on the modem's own terms\n",
+           sizeof(kGateExpect) / sizeof(kGateExpect[0]),
            s.bw95, s.centre_hz, s.fill);
     return 0;
 }
@@ -4134,6 +4315,7 @@ static int gate_check(void)
         { "MFSK16", "MFSK16 TEST DE UHSDR 12345", 1 },
         { "Olivia", "OLIVIA TEST DE UHSDR 12345", 2 },
         { "Hell",   "HELLSCHREIBER TEST DE UHSDR 123", 3 },
+        { "MFSK8",  "MFSK8 TEST DE UHSDR 12345", 4 },
     };
     const size_t nmodes = sizeof(modes) / sizeof(modes[0]);
 
@@ -4147,6 +4329,7 @@ static int gate_check(void)
             case 0: n = Bench_NavtexGenerate((float32_t*)x, cap, modes[m].msg, 0.0f, NAVTEX_ORDER_TABLE); break;
             case 1: n = Bench_Mfsk16Generate((float32_t*)x, cap, modes[m].msg, 0.0f); break;
             case 2: n = Bench_OliviaGenerate((float32_t*)x, cap, modes[m].msg, 0.0f); break;
+            case 4: n = Bench_Mfsk8Generate((float32_t*)x, cap, modes[m].msg, 0.0f); break;
             default: n = Bench_HellGenerate((float32_t*)x, cap, modes[m].msg, truth, 4000, &cols, 1000.0f, 0.0f); break;
         }
         if (!n) { printf("  %-6s nothing generated\n", modes[m].name); failures++; continue; }
@@ -4171,7 +4354,7 @@ static int gate_check(void)
         printf("\n");
     }
 
-    printf("controls: shapes that are not any of the four\n");
+    printf("controls: shapes that are not any of the boxes\n");
     {
         const size_t n = 60000;
         Bench_RngSeed(0xC0FFEEu);
@@ -5598,6 +5781,73 @@ static int selftest(void)
         free(x);
     }
     {
+        // MFSK8, same two things with a different geometry: thirty two tone decisions of five bits
+        // each, and the code across symbols. The erased symbol here is 128 ms of signal and five
+        // bits, twice what MFSK16 loses, and it still has to cost nothing.
+        static const char* msg = "MFSK8 TEST";
+        const size_t cap = 200000;
+        float32_t* x = malloc(cap * sizeof(float32_t));
+        char got[256];
+        mfsk16_result_t r;
+        const size_t n = Bench_Mfsk8Generate(x, cap, msg, 0.0f);
+        check(n > 0 && Bench_Mfsk8Decode(x, n, got, sizeof(got), &r),
+              "mfsk8: a clean transmission decodes");
+        printf("     (%u symbols of 128 ms, %u coded bits, %u characters, %.1f %% of symbols heard, "
+               "text [%s])\n",
+               r.symbols, r.bits, r.characters,
+               r.symbols ? 100.0 * (double)r.tones_ok / r.symbols : 0.0, got);
+        check(strcmp(got, msg) == 0, "mfsk8: and the text comes back as sent");
+        memset(x + 20 * 1536, 0, 1536 * sizeof(float32_t));
+        const int ok1 = Bench_Mfsk8Decode(x, n, got, sizeof(got), &r);
+        printf("     (with symbol 20 erased: ok %d, %.1f %% heard, text [%s])\n", ok1,
+               r.symbols ? 100.0 * (double)r.tones_ok / r.symbols : 0.0, got);
+        check(ok1 && strcmp(got, msg) == 0,
+              "mfsk8: one erased symbol - five bits, spread over eight - costs nothing");
+        free(x);
+
+        // That 1536 is the symbol and not some other number: the take is an exact whole number of
+        // them, the receiver counts the same number of symbols in it, and one more interleaver block
+        // (eight symbols, 12.8 ms x 8) is exactly 8 * 1536 samples longer. A generator that keyed a
+        // different symbol length would disagree with a decoder that matched it, and this is the only
+        // place the two are compared to the sample rather than to each other.
+        x = malloc(cap * sizeof(float32_t));
+        const size_t n1c = Bench_Mfsk8Generate(x, cap, "A", 0.0f);
+        mfsk16_result_t rs;
+        const int ok_sym = n1c > 0 && Bench_Mfsk8Decode(x, n1c, got, sizeof(got), &rs);
+        printf("     (one character: %zu samples = %zu symbols of 1536, receiver read %u, ok %d)\n",
+               n1c, n1c / 1536, rs.symbols, ok_sym);
+        check(ok_sym && n1c % 1536 == 0 && rs.symbols == n1c / 1536,
+              "mfsk8: the take is a whole number of 1536 sample symbols and the receiver reads them all");
+        free(x);
+    }
+    {
+        // The shape gate cannot tell the two MFSK members apart - they are the same 230 Hz comb in the
+        // same place - so the discrimination has to come from the modem, and this is where it is
+        // measured: a MFSK16 take through the MFSK8 receiver, and the other way round. The tone grids
+        // are related (MFSK16's sixteen tones are every other one of MFSK8's thirty two, and one of its
+        // symbols is one and a half of the other's), so a receiver could in principle read the wrong
+        // member as noise; what it must not do is read it as the text that was sent.
+        static const char* m16 = "MFSK16 TEST DE UHSDR 12345";
+        static const char* m8  = "MFSK8 TEST DE UHSDR 12345";
+        const size_t cap = 400000;
+        float32_t* x = malloc(cap * sizeof(float32_t));
+        char got[512];
+        mfsk16_result_t r;
+        const size_t n16 = Bench_Mfsk16Generate(x, cap, m16, 0.0f);
+        const int as8 = n16 && Bench_Mfsk8Decode(x, n16, got, sizeof(got), &r);
+        printf("     (MFSK16 take through the MFSK8 receiver: %d, %u symbols, [%s])\n", as8, r.symbols,
+               as8 ? got : "(no decode)");
+        check(!as8 || strcmp(got, m16) != 0,
+              "mfsk8: a MFSK16 take does not come back as MFSK16's text, so the modem separates them");
+        const size_t n8 = Bench_Mfsk8Generate(x, cap, m8, 0.0f);
+        const int as16 = n8 && Bench_Mfsk16Decode(x, n8, got, sizeof(got), &r);
+        printf("     (MFSK8 take through the MFSK16 receiver: %d, %u symbols, [%s])\n", as16, r.symbols,
+               as16 ? got : "(no decode)");
+        check(!as16 || strcmp(got, m8) != 0,
+              "mfsk16: a MFSK8 take does not come back as MFSK8's text either");
+        free(x);
+    }
+    {
         // Olivia: a character is a Walsh function spread over a block of sixty four symbols, so the
         // self check is that the text comes back and that one symbol lost inside a block does not
         // cost a character.
@@ -5653,6 +5903,27 @@ static int selftest(void)
             free(x);
         }
         {
+            // The same ceiling seen from the other member of the family. MFSK8 carries five bits a
+            // symbol at half the rate, so the 300 ten bit characters that are 1.39 M samples of
+            // MFSK16 are 2.22 M samples here: 3620 information bits, 7240 coded bits, 1448 symbols of
+            // 1536 samples, 185 s of audio through a bank of 32 correlators. The path memory and the
+            // bit buffers the shared engine sizes for MFSK16 have to hold that too, and at 185 s a
+            // phase chosen once at the start is the only thing keeping the windows on the symbols -
+            // which is the question this row answers for the streaming port as well as for the bench.
+            const size_t cap8 = 2400000;        // 300 ten bit characters are 185 s at 7.8125 Bd
+            float32_t* x = malloc(cap8 * sizeof(float32_t));
+            char got[512];
+            mfsk16_result_t r = {0};
+            const size_t n = x ? Bench_Mfsk8Generate(x, cap8, mfmsg, 0.0f) : 0;
+            const int ok = n > 0 && Bench_Mfsk8Decode(x, n, got, sizeof(got), &r);
+            printf("     (MFSK8, 300 characters: %zu samples, %u symbols, %u coded bits, %u steps)\n",
+                   n, r.symbols, r.bits, r.viterbi_bits);
+            check(n > 2200000, "mfsk8: a 300 character take fits the generator cap and buffer");
+            check(ok, "mfsk8: a 300 character take decodes");
+            check(ok && strcmp(got, mfmsg) == 0, "mfsk8: the 300 characters come back as sent");
+            free(x);
+        }
+        {
             float32_t* x = malloc(cap * sizeof(float32_t));
             char got[512];
             olivia_result_t r = {0};
@@ -5682,7 +5953,7 @@ int main(int argc, char** argv)
         && strcmp(what, "mfsk16")
         && strcmp(what, "olivia") && strcmp(what, "capture-check")
         && strcmp(what, "navtex-wav") && strcmp(what, "hell-wav")
-        && strcmp(what, "mfsk16-wav") && strcmp(what, "olivia-wav")
+        && strcmp(what, "mfsk16-wav") && strcmp(what, "mfsk8-wav") && strcmp(what, "olivia-wav")
         && strcmp(what, "record-check"))
         radio_agc_setup();
     if (!strcmp(what, "test")) return selftest();
@@ -5710,6 +5981,7 @@ int main(int argc, char** argv)
     if (!strcmp(what, "hell")) return hell_table();
     if (!strcmp(what, "hell-stream")) return hell_stream();
     if (!strcmp(what, "mfsk16")) return mfsk16_table();
+    if (!strcmp(what, "mfsk8")) return mfsk8_table();
     if (!strcmp(what, "olivia")) return olivia_table();
     if (!strcmp(what, "floors-2k5")) return floors_2k5();
     if (!strcmp(what, "floors-2k5-check")) return floors_2k5_check();
@@ -5729,6 +6001,8 @@ int main(int argc, char** argv)
     if (!strcmp(what, "wefax-wav") && argc > 2) { return wefax_wav(argv[2]); }
     if (!strcmp(what, "navtex-wav") && argc > 2)
         return navtex_wav(argv[2], argc > 3 ? argv[3] : "", argc > 4 ? (float)atof(argv[4]) : -1.0f);
+    if (!strcmp(what, "mfsk8-wav") && argc > 2)
+        return mfsk8_wav(argv[2], argc > 3 ? argv[3] : "", argc > 4 ? (float)atof(argv[4]) : -1.0f);
     if (!strcmp(what, "mfsk16-wav") && argc > 2)
         return mfsk16_wav(argv[2], argc > 3 ? argv[3] : "", argc > 4 ? (float)atof(argv[4]) : -1.0f);
     if (!strcmp(what, "olivia-wav") && argc > 2)
@@ -5781,11 +6055,11 @@ int main(int argc, char** argv)
     if (!strcmp(what, "rtty-multipath")) return rtty_multipath();
     if (!strcmp(what, "tx-check")) return tx_check();
     fprintf(stderr, "usage: digi_bench [test|rtty|rtty-long|rtty-shift|rtty-tune|wefax|navtex"
-                    "|rtty-multipath|tx-check|hell|mfsk16|olivia"
+                    "|rtty-multipath|tx-check|hell|mfsk16|mfsk8|olivia"
                     "|capture-check <file.wav> [shift] [45|50 baud]"
                     "|navtex-wav <file.wav> [expected text] [max CER %%]"
                     "|hell-wav <file.wav> [out.pgm]"
-                    "|mfsk16-wav <file.wav> [expected text] [max CER %%]"
+                    "|mfsk16-wav|mfsk8-wav <file.wav> [expected text] [max CER %%]"
                     "|olivia-wav <file.wav> [expected text] [max CER %%]"
                     "|record-check"
                     "|rtty-wav <file.wav> [shift] [expected text] [45|50 baud] [max CER %%]"

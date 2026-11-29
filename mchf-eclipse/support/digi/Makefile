@@ -36,8 +36,8 @@ AUDIO    = ../../drivers/audio
 LIBDIR   = $(AUDIO)
 SHIM     = shim
 
-BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o olivia.o \
-             softdds_host.o
+BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o mfsk8.o \
+             mfsk_common.o olivia.o softdds_host.o
 DIRDIR   = ../../drivers/digi
 FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o
 
@@ -166,6 +166,12 @@ hell: digi_bench
 # MFSK16: 16 tones at 15.625 Bd with the rate 1/2 code and the interleaver in the loop
 mfsk16: digi_bench
 	@./digi_bench mfsk16
+
+# MFSK8: the slow half of the MFSK16 family - 32 tones 7.8125 Hz apart at 7.8125 Bd, five bits a
+# symbol, the same code and alphabet. The table is the same ladder as mfsk16's so the two rows can be
+# read against each other.
+mfsk8: digi_bench
+	@./digi_bench mfsk8
 
 # Olivia: 32 tones at 31.25 Bd, two tones a symbol, interleaved over 8 characters
 olivia: digi_bench
