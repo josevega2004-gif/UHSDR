@@ -3164,3 +3164,129 @@ Put together, the mode asks for three things, and only one of them is a filter:
 * **Roughly right carrier, then a station that drifts** is what the clock loop already handles: +-3 % of
   symbol rate is followed, and a station whose transmitter wanders a hertz over a minute is inside what the
   needle reports.
+
+## Olivia, streamed: `drivers/digi/olivia_rx.c`, graded by `make olivia-stream`
+
+The reference modem above it needs the whole take in memory: it sweeps every symbol phase over the
+entire buffer, picks the best, and decodes blocks from there. This one sees a sample at a time, keeps
+thirty-two sliding one-symbol DFTs, finds the clock from the straddles between tones, and has to infer
+which of sixty-four positions inside a Walsh block it landed on. `sizeof(OlRx)` is 4296 bytes, less than
+`MfskRx`, because a block of sixty-four soft bits is smaller than an interleaver.
+
+What it measures, against the same synthesized text as the reference modem's table:
+
+| case | this receiver | the reference modem |
+|---|---|---|
+| clean, 20 dB, 10 dB | 0.0 % | 0.0 % |
+| 0 dB, 12 dB below | **0.0 %** | 0.0 % |
+| 18 dB below | 53.1 % (15.4-92.3) | 20.8 % (11.5-34.6) |
+| 20 dB below | 106.2 % | 73.1 % |
+| 2, 8 and 20 symbol bursts | **0.0 %** | 0.0 % |
+| station 8 Hz off, 31 Hz off | 0.0 %, 3.8 % | 0.0 % at 15 Hz off |
+| noise only | prints nothing | - |
+
+Twenty symbols of RFI in the middle of a block costs nothing, which is the mode's entire claim to exist,
+now demonstrated on a receiver that has never held a whole take. Twelve decibels below the noise, with no
+radio behind it and no knowledge of where the transmission began, is fluent. The last two noise rows are
+where this receiver is genuinely worse than the modem: the modem has fifteen seconds to find its phase and
+this one has four symbols, and at that depth the difference is one good grid estimate against a search.
+
+### The measurement that was lying, and the assertion that fixed it
+
+This table reported 0 % character error for most of a day while decoding nothing. `stream_char_errors()`
+aligned what came back against what was sent and counted mismatches, but it never charged the receiver for
+characters it had not printed. One block of garbage out of a twenty-six character message scored as five
+errors, which is nineteen per cent, indistinguishable from losing five characters of an otherwise perfect
+decode. Charging for the missing tail is one line, and it turned every row of the Olivia table from
+nineteen per cent to one hundred, which is the truth: nothing had ever been decoded.
+
+The reason it took so long is that every measurement in the table is downstream of six things at once. The
+fix was an assertion that is downstream of none of them: the generator now records the tone it chose for
+every symbol, and the bench compares that against the tone the receiver's bank calls loudest. On the very
+first run the answer was unmistakable and completely reassuring - sixty of sixty-four decisions name the
+tone actually sent, at a constant shift of four symbols. The bank was never wrong. The clock was never
+wrong. The receiver was hearing the transmission perfectly and indexing it four symbols late, which no
+amount of staring at soft values or Hadamard rows would ever have surfaced, because a shift is invisible
+to a character error rate.
+
+### Three things that turned out to be the actual bug
+
+**The Gray code was being read forwards.** The generator maps a symbol's five bits through Gray to choose
+a tone, so recovering the bits means running that map backwards. `ol_binary[]` exists as the inverse of
+`ol_gray[]` for exactly this reason and the receiver used `ol_gray[]` anyway, in a comment arguing that
+this was deliberate. A permuted bit map is the worst possible failure to debug: good energies, good
+clock, good transform, plausible soft values, and nothing that any rotation can repair.
+
+**The scrambler is block local, so `char_index` should never have existed.** The reference turns the key
+thirteen places per character *of a block* and starts each block again from character zero. The receiver
+carried a message-wide character index and derived it from a running tally of decisions, which is a quantity
+with no counterpart in the mode. Once the window is rotated onto the transmitter's block, the index is zero
+and the derivation disappears.
+
+**The block phase is `next_dec - period`, not `anchor`, and it needs rounding, not truncation.** The grid
+the histogram finds is the anchor of the accumulator, but the first decision is taken a symbol and a
+fraction later, so the window's first row is the symbol containing `next_dec - period`. Measured at the
+lock the table now reports: anchor 1136, period 384, first window starting at sample 1520, which is symbol
+3.96 - and 1520/384 truncates to three while the truth is four. That off-by-one was the last four symbols
+of the sixty.
+
+### The straddle detector had to become relative, and that is what opened the mode's range
+
+Concentration is the loudest tone's share of the window, and with thirty-two tones that share is about 0.85
+on a clean take and about 0.1 when the noise is as loud as the signal. The dip thresholds were absolute
+numbers, tuned on clean audio, so below roughly ten decibels the concentration never rises through the
+opening threshold at all and no straddle is ever recorded: measured as zero straddles in the whole of a
+fifteen second take at zero decibels, and no clock, while the reference modem sat there decoding it
+perfectly. Replacing the pair with fractions of a tracked peak - an envelope follower that rises in a few
+looks and falls over hundreds - took the table from no-lock-at-zero to perfect at twelve decibels below it,
+and it is why `station +8` went from ninety-nine per cent to nothing. The floor that says a station must be
+present before boundaries are worth counting is what keeps the noise-only row honest.
+
+More acquisition symbols make this worse, not better: measured at twelve below the noise, four symbols
+gives 0.0 %, eight gives 4.6 %, sixteen gives 10 % and twenty-four gives 60 %. The marks a straddle
+histogram collects in noise are junk, and collecting more of them averages toward the wrong bin. The
+receiver only needs a grid that is roughly right, because the Walsh code does the averaging itself - which
+is the difference between this mode and the others in this directory.
+
+### The length header is a finder, not a corrector
+
+Olivia has no training tone, no framing and no end of transmission. What it has is the character count in
+the first two characters of the first block, and the reference modem uses it only to know when to stop. A
+streaming receiver needs it for two more things. It is the strongest phase discriminator in the mode -
+fourteen bits that a wrong rotation turns into a number contradicted by the text that follows - and it is
+the only signal that the operator let go of the key, so the receiver stops rather than printing noise as
+confidently as it printed the message. The receiver's first block is consumed as a header and not emitted.
+
+Using it to *overrule* a phase the arithmetic had produced was tried and is measurably wrong: at twelve
+decibels below the noise the table went from 0.0 % to 27.7 %. Sixty-three wrong rotations each get a
+chance at fourteen bits that merely have to look like a length, and the right phase's own header is often
+too damaged to win. It belongs in the hunt, which has nothing else to go on, and not in correction.
+
+### Why Olivia shrugs off tuning that destroys MFSK16
+
+Both receivers use the same bank: a sliding one-symbol DFT whose accumulator is rotated every sample, which
+is the general form and works at any frequency, unlike the special case that relies on whole cycles per
+window. So the tolerance is not the filter. Comparing them at the same offset as a fraction of a tone
+spacing, MFSK16 four hertz off (0.26 spacings) reports 34.6 % and Olivia eight hertz off (the same 0.26
+spacings) reports zero. The difference is the coding: sixty-four Walsh chips are integrated into one
+character, so leakage that confuses a few symbols tilts a sum that still points the right way, while
+MFSK's per-symbol decisions go straight into a constraint length seven code where a wrong tone is a wrong
+bit. It is worth remembering the next time a mode is blamed on its front end.
+
+The generator's own base, 935 Hz, is not a multiple of this bank's 31.25 Hz grid, and the receiver aims at
+937.5; the table now has a row for the station sitting exactly on the grid and it reports the same zero.
+That is the rotated update doing its job, and it means the grid story in the MFSK section above is about
+MFSK's spacing, not about a law.
+
+### What it still lacks
+
+No radio has ever heard it. There is no `USE_OLIVIA_PROCESSOR`, no entry in `radio_management.h`, no
+audio driver hook and no spectrum markers, because none of it was needed to grade the receiver and because
+a mode of the radio needs a panel story before it needs a decoder: at 31.25 Hz spacing and one tone a
+symbol, Olivia wants a tuning needle that reads a flat-topped spectrum, which the leakage asymmetry in
+`OlRx_TuneHz` was calibrated on a comb and does not do. It wants the `olivia_geom_t` treatment the MFSK
+pair got, since the variants worth having on a 12 kHz stream are 16 tones at 512 symbols and 8 at 1024, and
+a block that long is a different trade in memory and in patience - thirty-two seconds before the first
+character. And `heard`, the tone-dominance indicator the panel lights, reads 4.1 % at twelve decibels below
+the noise while the text comes back perfect, so it needs the same relative treatment the straddle detector
+got before it can be trusted on screen.

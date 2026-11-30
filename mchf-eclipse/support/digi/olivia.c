@@ -32,6 +32,10 @@
 #define OL_BITS     5                   // bits a symbol: log2 of the tone count
 #define OL_SYMS     64                  // symbols in a Walsh block
 #define OL_MAX_BLOCKS 102               // blocks the 512 character buffer holds, five a block
+
+/* Idea two needs the transmitter's own answer sheet: the tones the generator picked, symbol by symbol, so a
+ * streaming receiver's bank can be compared against ground truth instead of against another receiver. */
+static uint8_t ol_sent[OL_MAX_BLOCKS * OL_SYMS];
 #define OL_CHARS    5                   // characters in a block: 64 x 5 = 5 x 64 bits
 #define OL_SCRAMBLE 0xE257E6D0291574ECull
 #define OL_SHIFT    13                  // bits the scrambler rotates per character
@@ -152,6 +156,7 @@ size_t Bench_OliviaGenerate(float32_t* out, size_t cap, const char* text, float 
     {
         uint8_t tone[OL_SYMS];
         ol_encode_block(codes + blk * OL_CHARS, tone);
+        memcpy(ol_sent + blk * OL_SYMS, tone, OL_SYMS);
         for (int s = 0; s < OL_SYMS; s++)
         {
             const double f = OL_BASE + (double)tune_hz + OL_SPACING * (double)tone[s];
@@ -205,6 +210,15 @@ static void ol_energies(const float32_t* x, size_t at, double* e)
 }
 
 // The block buffer is the 512 character one the caller's text is read into, five characters a block.
+const uint8_t* Bench_OliviaSentTones(void) { return ol_sent; }
+
+void Bench_OliviaEnergies(const float32_t* x, size_t at, float* e)
+{
+    double d[OL_TONES];
+    ol_energies(x, at, d);
+    for (int t = 0; t < OL_TONES; t++) e[t] = (float)d[t];
+}
+
 size_t Bench_OliviaMaxSamples(void)
 {
     return (size_t)OL_MAX_BLOCKS * (size_t)OL_SYMS * (size_t)OL_SYMBOL;

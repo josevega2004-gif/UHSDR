@@ -216,6 +216,18 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi olivia
 
+      # The streaming Olivia receiver, against the same text as the reference modem above it. The
+      # reference has the whole take in memory and searches every symbol phase; this one sees a sample at
+      # a time, finds a clock from the straddles between tones, and has to infer which of sixty-four
+      # positions in a Walsh block it started in. Comparing the two is the point: the reference's zero
+      # character error twelve decibels below the noise is what the mode can do, and this table says how
+      # much of that a receiver without the whole take keeps. The first row also checks the bank against
+      # the tones the generator actually chose, which is the assertion that found the receiver's first
+      # real fault - a Gray code read forwards instead of back, invisible to every character error rate.
+      - name: Run the streaming Olivia receiver
+        working-directory: mchf-eclipse
+        run: make -C support/digi olivia-stream
+
       # Every step above hands a decoder a buffer that starts on a symbol boundary, which no
       # recording does. This one writes each mode's own take with a 0.75 s lead into a WAV, loads it
       # back through the file reader, trims it by its own level, searches one symbol for the start

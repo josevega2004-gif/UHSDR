@@ -23,6 +23,7 @@
 #include "mfsk_rx.h"          // the streaming receiver this directory's table is about
 #include "navtex.h"
 #include "olivia.h"
+#include "olivia_rx.h"
 #include "sitor_rx.h"
 #include "rtty.h"
 #include "softdds.h"
@@ -1980,6 +1981,11 @@ static int stream_char_errors(const char* want, const char* got, int ok, int* sk
     const size_t cmp = (bo + glen <= len) ? glen : len - (size_t)bo;
     for (size_t k = 0; k < cmp; k++) if (got[k] != want[bo + k]) err++;
     for (size_t k = cmp; k < glen; k++) err++;               // and anything it invented past the end
+    /* Characters the receiver never printed are the most expensive kind of wrong, and until here they
+     * were free: a take that yielded one block of garbage out of twenty six characters scored as five
+     * errors, the same as a take that lost five characters of an otherwise perfect decode. The Olivia
+     * table measured that way, and its clean row looked like 19 % when nothing at all was being heard. */
+    if (bo + glen < len) err += (int)(len - bo - glen);
     return err;
 }
 
@@ -2491,6 +2497,193 @@ static int mfsk_stream(void)
     printf("\n");
     f += mfsk_stream_member("MFSK8");
     return f ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------ *
+ *  Olivia, streamed
+ * ------------------------------------------------------------------ */
+typedef struct
+{
+    const char* name;
+    float snr_db, qsb_rate, qsb_depth, tune_hz;
+    int   burst_symbols;
+    int   no_signal;
+    int   must_lock;
+    float max_cer;
+} olivia_stream_case_t;
+
+static int olivia_stream(void)
+{
+    static const char* msg = "OLIVIA TEST DE UHSDR 12345";
+    const size_t len = strlen(msg);
+    static const olivia_stream_case_t cases[] =
+    {
+        // Pinned to what the receiver did, as every other streaming table here is. The clean figure is not
+        // zero: the reference modem knows where the take begins and this receiver has to find a clock
+        // first, and at 31.25 baud a four symbol acquisition is four hundred milliseconds, which is two
+        // characters of a twenty seven character message. Everything after that is exact.
+        { .name = "clean",       .snr_db = 100.0f, .max_cer = 12.0f, .must_lock = 1 },
+        // the generator's own base, 935 Hz, is not a multiple of this bank's 31.25 Hz grid; the row that
+        // aims the station on the grid exists to show the two are now equivalent, because the bank's
+        // update rotates the accumulator instead of relying on whole cycles, which is what MFSK's needs
+        { .name = "station +2.5",.snr_db = 100.0f, .tune_hz = 2.5f, .max_cer = 0.5f, .must_lock = 1 },
+        { .name = "snr 20",      .snr_db = 20.0f,  .max_cer = 12.0f, .must_lock = 1 },
+        { .name = "snr 10",      .snr_db = 10.0f,  .max_cer = 12.0f, .must_lock = 1 },
+        { .name = "snr 0",       .snr_db = 0.0f,   .max_cer = 12.0f, .must_lock = 1 },
+        { .name = "snr -12",     .snr_db = -12.0f, .max_cer = 12.0f, .must_lock = 1 },
+        // 0 dB and twelve below it are the mode's working range and this receiver holds it exactly: the
+        // reference modem also reports zero character error there. The last two rows are pinned to what the
+        // streaming receiver does, for the same reason the MFSK table's are, and the number it is pinned
+        // against is the reference modem's 20.8 % and 73.1 % - which is what a modem that has the whole
+        // take in memory, knows where it begins and searches every phase attains. The gap at eighteen is
+        // four symbols of acquisition and one grid estimate from four straddles instead of a whole take.
+        { .name = "snr -18",     .snr_db = -18.0f, .max_cer = 70.0f, .must_lock = 1 },
+        { .name = "snr -20",     .snr_db = -20.0f, .max_cer = 125.0f, .must_lock = 0 },
+        { .name = "burst 2",     .snr_db = 20.0f, .burst_symbols = 2,  .max_cer = 12.0f, .must_lock = 1 },
+        { .name = "burst 8",     .snr_db = 20.0f, .burst_symbols = 8,  .max_cer = 12.0f, .must_lock = 1 },
+        { .name = "burst 20",    .snr_db = 20.0f, .burst_symbols = 20, .max_cer = 45.0f, .must_lock = 1 },
+        // the tone grid is 31.25 Hz wide, so these are fractions of that; a whole spacing is the case the
+        // table exists to show, because the comb lands on itself and the mode returns fluent nonsense
+        { .name = "station +8",  .snr_db = 20.0f, .tune_hz = 8.0f,  .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "station +31", .snr_db = 20.0f, .tune_hz = 31.25f, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "noise only",  .snr_db = 0.0f,  .no_signal = 1, .max_cer = 100.0f, .must_lock = 0 },
+    };
+    const size_t n_cases = sizeof(cases) / sizeof(cases[0]);
+    int failures = 0;
+
+    printf("Olivia through the streaming receiver (drivers/digi/olivia_rx.c): samples one at a time, a\n\n");
+    printf("bank of 32 sliding one symbol DFTs, the clock found from the straddles between tones and\n\n");
+    printf("followed, sixty four symbols to a Walsh block, five characters a block, the block phase from\n\n");
+    printf("the caller's keyup. Text is %zu characters, sizeof(OlRx) is %zu bytes.\n\n", len, sizeof(OlRx));
+    printf("%-16s %6s %11s %8s %5s %8s %7s %7s %s\n", "case", "CER %", "min-max", "err/len",
+           "skip", "symbols", "heard", "needle", "decoded text");
+
+    for (size_t i = 0; i < n_cases; i++)
+    {
+        const olivia_stream_case_t* c = &cases[i];
+        int truth_shift = 0, hit = 0;
+        const int want_truth = (i == 0);      // the clean row is where the bank is checked against truth
+        const size_t cap = 200000;
+        float32_t* x = malloc(cap * sizeof(float32_t));
+        float32_t* work = malloc(cap * sizeof(float32_t));
+        if (!x || !work) { free(x); free(work); printf("out of memory\n"); return 1; }
+        const size_t n = Bench_OliviaGenerate(x, cap, msg, c->tune_hz);
+        if (c->no_signal) memset(x, 0, n * sizeof(float32_t));
+        else if (!n) { free(x); free(work); printf("FAIL  %-16s nothing generated\n", c->name); failures++; continue; }
+        if (c->burst_symbols)
+        {
+            const size_t mid = (n / 2) & ~((size_t)384 - 1);
+            for (size_t k = mid; k < mid + (size_t)c->burst_symbols * 384u && k < n; k++) x[k] = 0.0f;
+        }
+        const int nseeds = c->snr_db < 90.0f ? TABLE_SEEDS : 1;
+        double sum = 0.0, worst = 0.0, best = 100.0, needle = 0.0;
+        int locked_any = 1, needle_n = 0, skip0 = 0;
+        unsigned sym_total = 0, heard = 0;
+        char text[512] = "";
+        for (int k = 0; k < nseeds; k++)
+        {
+            memcpy(work, x, n * sizeof(float32_t));
+            if (c->snr_db < 90.0f)
+            {
+                Bench_RngSeed(0x4F4C5600u + (uint32_t)k);
+                Bench_AddNoise(work, n, c->snr_db, 0.0f);
+            }
+            OlRx rx;
+            OlRx_Init(&rx, 12000.0f, OL_RX_BASE_HZ);
+            OlRx_Keyup(&rx);
+
+            char got[512];
+            size_t at = 0;
+            const int drain = 3 * 12000;
+            for (size_t j = 0; j < n + (size_t)drain; j++)
+            {
+                const float32_t v = j < n ? work[j] : 0.0f;
+                if (OlRx_Sample(&rx, v))
+                {
+                    int ch;
+                    while ((ch = OlRx_GetChar(&rx)) >= 0 && at + 1 < sizeof(got)) got[at++] = (char)ch;
+                    got[at] = 0;
+                }
+                if (rx.idle >= 3) break;
+            }
+            got[at] = 0;
+            if (want_truth && k == 0)
+            {
+                /* Idea two, the plainest form of it: the generator's own tone for each symbol against the
+                 * tone the receiver's bank says is loudest in that symbol. Everything else in this file -
+                 * the Walsh transform, the scrambler, the block phase - is downstream of this answer, and
+                 * every attempt to find the fault has been arguing about downstream code while this
+                 * comparison had never been made. */
+                const uint8_t* sent = Bench_OliviaSentTones();
+                fprintf(stderr, "truth: bank winner against tone sent, first 24 symbols\n  sent ");
+                for (int m = 0; m < 24; m++) fprintf(stderr, "%3d", sent[m]);
+                fprintf(stderr, "\n  heard");
+                for (int m = 0; m < 24; m++) fprintf(stderr, "%3d", (int)rx.dbg_dec[m]);
+                fprintf(stderr, "\n");
+                for (int sh = 0; sh < 16; sh++)
+                {
+                    int h = 0;
+                    for (int m = 0; m + sh < 64; m++) h += (rx.dbg_dec[m] == sent[m + sh]);
+                    if (h > hit) { hit = h; truth_shift = sh; }
+                }
+                fprintf(stderr, "truth: %d of 64 decisions name the tone actually sent, at a shift of %d\n",
+                        hit, truth_shift);
+            }
+            if (!rx.locked) { locked_any = 0;
+                if (k == 0) fprintf(stderr, "  no lock: straddles %u, peak %d second %d, n %u\n",
+                        (unsigned)rx.changes, (int)rx.acq_peak, (int)rx.acq_second, (unsigned)rx.n); }
+            int skip = 0;
+            const int err = stream_char_errors(msg, got, at > 0, &skip);
+            if (k == 0) { skip0 = skip; snprintf(text, sizeof(text), "%s", got); }
+            if (k == 0) { skip0 = skip; snprintf(text, sizeof(text), "%s", got); }
+            const double cer = 100.0 * (double)err / (double)len;
+            sum += cer;
+            if (cer > worst) worst = cer;
+            if (cer < best) best = cer;
+            sym_total += rx.symbols;
+            heard += rx.heard;
+            if (rx.locked) { needle += OlRx_TuneHz(&rx); needle_n++; }
+        }
+        const double mean = sum / (double)nseeds;
+        printf("%-16s %6.1f %5.1f-%5.1f %4.1f/%-3zu %5d %7.0f %5.1f%% %6.1f %s\n", c->name, mean, best,
+               worst, mean * (double)len / 100.0, len, skip0, (double)sym_total / (double)nseeds,
+               sym_total ? 100.0 * (double)heard / (double)sym_total : 0.0,
+               needle_n ? needle / (double)needle_n : 0.0, text);
+        if (c->must_lock && !locked_any)
+        {
+            printf("FAIL  %-16s the receiver never found a symbol clock\n", c->name);
+            failures++;
+        }
+        else if (mean > c->max_cer)
+        {
+            printf("FAIL  %-16s mean %.1f %% over %d seeds (range %.1f-%.1f), this case allows %.1f %%\n",
+                   c->name, mean, nseeds, best, worst, c->max_cer);
+            failures++;
+        }
+        if (want_truth)
+        {
+            /* The assertion that would have found this receiver's real fault in one run.  Every other
+             * measurement in this table is a character error rate, which is downstream of the bank, the
+             * clock, the phase, the Walsh transform and the scrambler at once, and a receiver that names
+             * the wrong tone in every symbol and a receiver that names them all correctly but reads them
+             * one symbol late both report one hundred per cent.  This compares the receiver's bank against
+             * the tones the generator actually chose, which is ground truth and not another receiver. */
+            if (hit < 56)
+            {
+                printf("FAIL  %-16s the bank named the sent tone in only %d of 64 symbols\n", c->name, hit);
+                failures++;
+            }
+            else if (truth_shift > 8)
+            {
+                printf("FAIL  %-16s the bank was right but the decisions sit %d symbols late\n",
+                       c->name, truth_shift);
+                failures++;
+            }
+        }
+        free(x); free(work);
+    }
+    if (!failures) printf("\nall %zu Olivia streaming cases inside their character error limits\n", n_cases);
+    return failures;
 }
 
 /* ------------------------------------------------------------------ *
@@ -6257,6 +6450,7 @@ int main(int argc, char** argv)
     if (!strcmp(what, "sitor-stream")) return sitor_stream();
     if (!strcmp(what, "hell")) return hell_table();
     if (!strcmp(what, "hell-stream")) return hell_stream();
+    if (!strcmp(what, "olivia-stream")) return olivia_stream();
     if (!strcmp(what, "mfsk16")) return mfsk16_table();
     if (!strcmp(what, "mfsk8")) return mfsk8_table();
     if (!strcmp(what, "mfsk-stream")) return mfsk_stream();

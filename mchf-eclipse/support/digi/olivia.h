@@ -30,4 +30,8 @@ int Bench_OliviaDecode(const float32_t* x, size_t n, char* out, size_t out_sz, o
 // the take is refused rather than read short. A longer recording has to be cropped and said so.
 size_t Bench_OliviaMaxSamples(void);
 
+/* Idea two: the generator's own answer sheet, the tone index it chose for each symbol of the take, so a
+ * receiver can be compared against what was sent rather than against another receiver. */
+const uint8_t* Bench_OliviaSentTones(void);
+
 #endif

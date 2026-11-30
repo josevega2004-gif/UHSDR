@@ -39,7 +39,7 @@ SHIM     = shim
 BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o mfsk8.o \
              mfsk_common.o olivia.o softdds_host.o
 DIRDIR   = ../../drivers/digi
-FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o mfsk_rx.o
+FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o mfsk_rx.o olivia_rx.o
 
 CC       ?= gcc
 # -MMD -MP: the bench allocates the firmware's structs on its own stack, so a stale object compiled
@@ -83,6 +83,9 @@ hell_rx.o: ../../drivers/digi/hell_rx.c ../../drivers/digi/hell_rx.h
 	$(CC) $(CFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
 
 mfsk_rx.o: ../../drivers/digi/mfsk_rx.c ../../drivers/digi/mfsk_rx.h
+	$(CC) $(CFLAGS) $(FWCFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
+
+olivia_rx.o: ../../drivers/digi/olivia_rx.c ../../drivers/digi/olivia_rx.h
 	$(CC) $(CFLAGS) $(FWCFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
 
 sitor_rx.o: ../../drivers/digi/sitor_rx.c ../../drivers/digi/sitor_rx.h
@@ -181,6 +184,12 @@ mfsk8: digi_bench
 # the characters spent finding a symbol clock, and the clock errors it can follow.
 mfsk-stream: digi_bench
 	@./digi_bench mfsk-stream
+
+# The streaming Olivia receiver (drivers/digi/olivia_rx.c) against the same ladder as the reference modem
+# in olivia.c: what a receiver that has never seen the whole take spends finding a symbol clock, and what
+# sixty-four symbol Walsh blocks are worth when a burst eats part of one.
+olivia-stream: digi_bench
+	@./digi_bench olivia-stream
 
 # Olivia: 32 tones at 31.25 Bd, two tones a symbol, interleaved over 8 characters
 olivia: digi_bench
