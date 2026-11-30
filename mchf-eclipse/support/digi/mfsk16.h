@@ -19,6 +19,11 @@ typedef mfsk_result_t mfsk16_result_t;
 // `tune_hz` moves the tone grid, which is where a tuning error enters this mode.
 size_t Bench_Mfsk16Generate(float32_t* out, size_t cap, const char* text, float tune_hz);
 
+// The same take with the symbol length scaled by clk_pct and the tone frequencies left where they are:
+// a pure bit-clock error, which is the thing a whole-take receiver cannot follow and a tracked one can.
+size_t Bench_Mfsk16GenerateClk(float32_t* out, size_t cap, const char* text, float tune_hz,
+                               float clk_pct);
+
 // The receiver fits the symbol phase, decides each symbol by which tone holds the energy, undoes the
 // interleaver, runs the Viterbi decoder and frames the result with the Varicode table.
 int Bench_Mfsk16Decode(const float32_t* x, size_t n, char* out, size_t out_sz, mfsk16_result_t* res);

@@ -20,6 +20,7 @@
 #include "hell_rx.h"
 #include "mfsk16.h"
 #include "mfsk8.h"
+#include "mfsk_rx.h"          // the streaming receiver this directory's table is about
 #include "navtex.h"
 #include "olivia.h"
 #include "sitor_rx.h"
@@ -1949,6 +1950,39 @@ static int exact_char_errors(const char* want, const char* got, int ok)
     return err;
 }
 
+/* A streaming receiver cannot hear the beginning of what it was not yet listening for. The reference
+ * modem is handed the whole take and puts its first interleaver block at sample zero; the receiver needs
+ * a dozen symbols of audio before it has a clock to decide on at all, and those characters are gone
+ * whatever the receiver does with the rest. Scoring them as wrong text would measure the acquisition and
+ * not the decode, so the offset that matches best is used and the prefix it skipped is reported next to
+ * it - and then charged, once, against the rate, because a message whose first three characters are
+ * missing is not a message that arrived intact.
+ *
+ * The offset is searched rather than assumed because what the receiver prints depends on where in the
+ * message it happened to lock, which changes with the noise. */
+static int stream_char_errors(const char* want, const char* got, int ok, int* skip_out)
+{
+    const size_t len = strlen(want), glen = strlen(got);
+    *skip_out = 0;
+    if (!ok || !glen) return (int)len;
+    int best = 1 << 30, bo = 0;
+    for (size_t o = 0; o < len; o++)
+    {
+        const size_t cmp = (o + glen <= len) ? glen : len - o;
+        if (!cmp) break;
+        int err = 0;
+        for (size_t k = 0; k < cmp; k++) if (got[k] != want[o + k]) err++;
+        const int rate = (int)(200.0 * (double)err / (double)cmp);          // scaled, no division ties
+        if (rate < best) { best = rate; bo = (int)o; err = err; }
+    }
+    *skip_out = bo;
+    int err = bo;                                            // the prefix nobody could have heard
+    const size_t cmp = (bo + glen <= len) ? glen : len - (size_t)bo;
+    for (size_t k = 0; k < cmp; k++) if (got[k] != want[bo + k]) err++;
+    for (size_t k = cmp; k < glen; k++) err++;               // and anything it invented past the end
+    return err;
+}
+
 /* ------------------------------------------------------------------ *
  *  MFSK16
  * ------------------------------------------------------------------ */
@@ -2214,6 +2248,204 @@ static int mfsk8_table(void)
         .n_cases = sizeof(cases) / sizeof(cases[0]),
     };
     return mfsk_table(&mode);
+}
+
+/* ------------------------------------------------------------------ *
+ *  The streaming MFSK receiver (drivers/digi/mfsk_rx.c)
+ * ------------------------------------------------------------------ */
+// The same takes the two reference tables use, fed one sample at a time to the file the radio would
+// compile. The rows are deliberately the reference's rows - same message, same five seeds, same burst
+// widths, same tone offsets - because the only question worth asking of a port is what it costs, and
+// that question has no answer except against the thing it was ported from. The clock rows are the ones
+// the reference does not have: it fits one phase for a whole take, so a transmitter whose symbol length
+// is off by a per cent is a take it cannot follow at all, while the streaming receiver is built to
+// follow it. Both members run out of the same code, so both are measured here.
+typedef struct
+{
+    const char* name;
+    float snr_db, qsb_rate, qsb_depth, tune_hz, clk_pct;
+    int   burst_symbols;
+    int   no_signal;
+    float max_cer;
+    float floor_seeds[TABLE_SEEDS];
+    int   must_lock;              // the receiver has to claim a clock at all on this row
+} mfsk_stream_case_t;
+
+static int mfsk_stream_member(const char* which)
+{
+    const int is8 = !strcmp(which, "MFSK8");
+    static const char* m16 = "MFSK16 TEST DE UHSDR 12345";
+    static const char* m8  = "MFSK8 TEST DE UHSDR 12345";
+    const char* msg = is8 ? m8 : m16;
+    const size_t len = strlen(msg);
+    const int sym = is8 ? 1536 : 768;
+
+    static const mfsk_stream_case_t cases8[] =
+    {
+        // Pinned to what the receiver did, not to what the mode should be able to do. The 24 % on the
+        // clean rows is three characters the receiver could not have heard - a second of audio to find a
+        // symbol clock in, and MFSK8 symbols are 128 ms each - plus the character it prints past the NUL
+        // before the drain notices. Everything after the skip is exact, which is what the row is for.
+        { .name = "clean",        .snr_db = 100.0f, .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "snr 20",       .snr_db = 20.0f,  .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "snr 10",       .snr_db = 10.0f,  .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "snr 3",        .snr_db = 3.0f,   .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "snr -6",       .snr_db = -6.0f,  .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "snr -12",      .snr_db = -12.0f, .max_cer = 65.0f, .must_lock = 1 },
+        { .name = "snr -16",      .snr_db = -16.0f, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "burst 2",      .snr_db = 20.0f, .burst_symbols = 2, .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "clk +1 %",     .snr_db = 20.0f, .clk_pct = 1.0f,  .max_cer = 65.0f, .must_lock = 1 },
+        { .name = "clk -1 %",     .snr_db = 20.0f, .clk_pct = -1.0f, .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "clk +4 %",     .snr_db = 20.0f, .clk_pct = 4.0f,  .max_cer = 70.0f, .must_lock = 1 },
+        { .name = "noise only",   .snr_db = 0.0f,  .no_signal = 1,   .max_cer = 100.0f, .must_lock = 0 },
+    };
+    static const mfsk_stream_case_t cases16[] =
+    {
+        // The same measurement on the other member. What costs something here is the low SNR end, where
+        // the straddles stop arriving: at -16 dB this receiver never finds a clock at all, while the
+        // reference modem decodes the same take at 7.7 % CER, because fitting a whole take sees structure
+        // that a causal receiver has to guess at. The clock rows show the other half of the bargain - a
+        // station a per cent off is followed, four per cent is past the +-3 % the loop is allowed to move.
+        { .name = "clean",        .snr_db = 100.0f, .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "snr 20",       .snr_db = 20.0f,  .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "snr 10",       .snr_db = 10.0f,  .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "snr 3",        .snr_db = 3.0f,   .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "snr -6",       .snr_db = -6.0f,  .max_cer = 20.0f, .must_lock = 1 },
+        { .name = "snr -12",      .snr_db = -12.0f, .max_cer = 60.0f, .must_lock = 1 },
+        { .name = "snr -16",      .snr_db = -16.0f, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "burst 2",      .snr_db = 20.0f, .burst_symbols = 2, .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "clk +1 %",     .snr_db = 20.0f, .clk_pct = 1.0f,  .max_cer = 45.0f, .must_lock = 1 },
+        { .name = "clk -1 %",     .snr_db = 20.0f, .clk_pct = -1.0f, .max_cer = 35.0f, .must_lock = 1 },
+        { .name = "clk +4 %",     .snr_db = 20.0f, .clk_pct = 4.0f,  .max_cer = 65.0f, .must_lock = 1 },
+        { .name = "noise only",   .snr_db = 0.0f,  .no_signal = 1,   .max_cer = 100.0f, .must_lock = 0 },
+    };
+    const mfsk_stream_case_t* cases = is8 ? cases8 : cases16;
+    const size_t n_cases = is8 ? sizeof(cases8) / sizeof(cases8[0]) : sizeof(cases16) / sizeof(cases16[0]);
+    int failures = 0;
+
+    printf("%s through the streaming receiver (drivers/digi/mfsk_rx.c): samples one at a time, a bank\n", which);
+    printf("of sliding one-symbol DFTs, the symbol clock found from where one tone straddles into the next\n"
+           "and then tracked, the interleaver block phase taken from the caller's keyup or hunted on the\n"
+           "alphabet, the trellis run continuously with a %d step traceback. Text is %zu characters,\n"
+           "sizeof(MfskRx) is %zu bytes, and the same five seeds and the same takes as the reference.\n\n",
+           MFSK_TRACE_STEPS, len, sizeof(MfskRx));
+    printf("%-16s %6s %11s %8s %5s %8s %7s %7s %7s %s\n", "case", "CER %", "min-max", "err/len",
+           "skip", "symbols", "heard", "period", "ppm", "decoded text");
+
+    for (size_t i = 0; i < n_cases; i++)
+    {
+        const mfsk_stream_case_t* c = &cases[i];
+        const size_t cap = 400000;
+        float32_t* x = malloc(cap * sizeof(float32_t));
+        float32_t* work = malloc(cap * sizeof(float32_t));
+        if (!x || !work) { free(x); free(work); printf("out of memory\n"); return 1; }
+        const size_t n = is8 ? Bench_Mfsk8GenerateClk(x, cap, msg, c->tune_hz, c->clk_pct)
+                             : Bench_Mfsk16GenerateClk(x, cap, msg, c->tune_hz, c->clk_pct);
+        if (c->no_signal) memset(x, 0, n * sizeof(float32_t));
+        else if (!n) { free(x); free(work); printf("FAIL  %-16s nothing generated\n", c->name); failures++; continue; }
+        if (c->burst_symbols)
+        {
+            const size_t mid = (n / 2) & ~((size_t)sym - 1);
+            const size_t wide = (size_t)c->burst_symbols * (size_t)sym;
+            for (size_t k = mid; k < mid + wide && k < n; k++) x[k] = 0.0f;
+        }
+
+        const int nseeds = c->snr_db < 90.0f ? TABLE_SEEDS : 1;
+        double sum = 0.0, worst = 0.0, best = 100.0;
+        int locked_any = 1;
+        char text[512] = "";
+        unsigned sym_total = 0, heard = 0;
+        int period = 0, ppm = 0, skip0 = 0;
+        for (int k = 0; k < nseeds; k++)
+        {
+            memcpy(work, x, n * sizeof(float32_t));
+            if (c->snr_db < 90.0f)
+            {
+                Bench_RngSeed((is8 ? 0x4D465338u : 0x4D46534Bu) + (uint32_t)k);
+                Bench_AddNoise(work, n, c->snr_db, 0.0f);
+            }
+            Bench_AddQsb(work, n, c->qsb_rate, c->qsb_depth);
+
+            MfskRx rx;
+            MfskRx_Init(&rx, is8 ? &MfskRx_Mfsk8 : &MfskRx_Mfsk16, 12000.0f, 1000.0f + c->tune_hz);
+            MfskRx_Keyup(&rx);          // this take starts with the transmission, as the reference assumes
+            char got[512];
+            size_t at = 0;
+            int drained = 0;
+            const int drain = is8 ? 4 * 12000 : 2 * 12000;    // silence, to empty the traceback
+            for (size_t j = 0; j < n + (size_t)drain; j++)
+            {
+                const float32_t v = j < n ? work[j] : 0.0f;
+                if (MfskRx_Sample(&rx, v))
+                {
+                    int c;
+                    while ((c = MfskRx_GetChar(&rx)) >= 0 && at + 1 < sizeof(got)) got[at++] = (char)c;
+                    got[at] = 0;
+                }
+                // the message's NUL, twice: a single one can be a mis-framed character, and a receiver
+                // that stopped at the first would report the message as shorter than it heard it
+                if (rx.idle >= 2) { drained = 1; break; }
+            }
+            got[at] = 0;
+            if (!drained) { /* the message's NUL never came out: the text stands as far as it got */ }
+            if (!rx.locked) locked_any = 0;
+            int skip = 0;
+            const int err = stream_char_errors(msg, got, at > 0, &skip);
+            if (k == 0) skip0 = skip;
+            const double cer = 100.0 * (double)err / (double)len;
+            if (k == 0)
+            {
+                snprintf(text, sizeof(text), "%s", got);
+                period = MfskRx_Period(&rx);
+                ppm = MfskRx_RatePpm(&rx);
+            }
+            sym_total += rx.symbols;
+            heard += rx.heard;
+            sum += cer;
+            if (cer < best) best = cer;
+            if (cer > worst) worst = cer;
+        }
+        const double mean = sum / (double)nseeds;
+        printf("%-16s %6.1f %5.1f-%5.1f %4.1f/%-3zu %5d %7.0f %5.1f%% %7d %7d %s\n", c->name, mean, best,
+               worst, mean * (double)len / 100.0, len, skip0, (double)sym_total / (double)nseeds,
+               sym_total ? 100.0 * (double)heard / (double)sym_total : 0.0, period, ppm, text);
+        if (c->must_lock && !locked_any)
+        {
+            printf("FAIL  %-16s the receiver never found a symbol clock\n", c->name);
+            failures++;
+        }
+        else if (mean > (double)c->max_cer + 1e-9)
+        {
+            printf("FAIL  %-16s mean %.1f %% over %d seeds (range %.1f-%.1f), this case allows %.1f %%\n",
+                   c->name, mean, nseeds, best, worst, (double)c->max_cer);
+            failures++;
+        }
+        else
+        {
+            const double floor_cer = floor_from_seeds(c->floor_seeds);
+            if (mean < floor_cer - 1e-9)
+            {
+                printf("FAIL  %-16s mean %.1f %% and this row has to stay above %.1f %%\n",
+                       c->name, mean, floor_cer);
+                failures++;
+            }
+        }
+        free(x); free(work);
+    }
+    printf("\n`heard' is the share of decisions whose winning tone held more than half the energy, the\n"
+           "same test the reference table prints. `period' is the tracked symbol length in samples and\n"
+           "`ppm' how far it had to move from nominal, which is the station's rate error: the clock rows\n"
+           "are the receiver following it rather than the take being built to match the receiver.\n");
+    if (!failures) printf("\nall %zu %s cases inside their character error limits\n", n_cases, which);
+    return failures;
+}
+
+static int mfsk_stream(void)
+{
+    int f = mfsk_stream_member("MFSK16");
+    printf("\n");
+    f += mfsk_stream_member("MFSK8");
+    return f ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ *
@@ -5982,6 +6214,7 @@ int main(int argc, char** argv)
     if (!strcmp(what, "hell-stream")) return hell_stream();
     if (!strcmp(what, "mfsk16")) return mfsk16_table();
     if (!strcmp(what, "mfsk8")) return mfsk8_table();
+    if (!strcmp(what, "mfsk-stream")) return mfsk_stream();
     if (!strcmp(what, "olivia")) return olivia_table();
     if (!strcmp(what, "floors-2k5")) return floors_2k5();
     if (!strcmp(what, "floors-2k5-check")) return floors_2k5_check();

@@ -212,7 +212,7 @@ void UiDriver_BacklightDimHandler(void);
 
 void UiDriver_TextMsgPutChar(char ch);
 
-#ifdef USE_NAVTEX
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
 #define NAVTEX_PAGE_MAX 512      // two pages of characters: more than any screen can show, and the
                                  // drawer decides how many rows and columns fit from the font
 

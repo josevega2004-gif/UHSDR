@@ -15,6 +15,10 @@
 // `tune_hz` moves the tone grid, which is where a tuning error enters this mode.
 size_t Bench_Mfsk8Generate(float32_t* out, size_t cap, const char* text, float tune_hz);
 
+// See Bench_Mfsk16GenerateClk: the transmitter's symbols longer or shorter than a nominal 1536.
+size_t Bench_Mfsk8GenerateClk(float32_t* out, size_t cap, const char* text, float tune_hz,
+                              float clk_pct);
+
 // The receiver is MfskDecode from mfsk_common.c: symbol phase, hard tone decisions, deinterleave,
 // Viterbi, Varicode framing.
 int Bench_Mfsk8Decode(const float32_t* x, size_t n, char* out, size_t out_sz, mfsk16_result_t* res);

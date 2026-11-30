@@ -77,6 +77,13 @@ typedef struct
 // mode. Returns the samples written, 0 when the take will not fit in `cap`.
 size_t MfskGenerate(const mfsk_geom_t* g, float32_t* out, size_t cap, const char* text, float tune_hz);
 
+// The same take with the *symbol length* scaled by clk_pct and the tone frequencies left alone: a pure
+// bit-clock error, which is what a streaming receiver has to follow and what the reference modem, which
+// fits one phase for a whole take, cannot. A frequency scale (a real Doppler or a common clock between
+// carrier and symbol rate) moves the grid as well, and the tuning rows are where that is measured.
+size_t MfskGenerateClk(const mfsk_geom_t* g, float32_t* out, size_t cap, const char* text,
+                       float tune_hz, float clk_pct);
+
 // The receiver fits the symbol phase, decides each symbol by which tone holds the energy, undoes the
 // interleaver, runs the Viterbi decoder and frames the result with the Varicode table.
 int MfskDecode(const mfsk_geom_t* g, const float32_t* x, size_t n, char* out, size_t out_sz,

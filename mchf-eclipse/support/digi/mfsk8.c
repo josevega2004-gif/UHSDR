@@ -32,6 +32,12 @@ size_t Bench_Mfsk8Generate(float32_t* out, size_t cap, const char* text, float t
     return MfskGenerate(&m8_geom, out, cap, text, tune_hz);
 }
 
+size_t Bench_Mfsk8GenerateClk(float32_t* out, size_t cap, const char* text, float tune_hz,
+                           float clk_pct)
+{
+    return MfskGenerateClk(&m8_geom, out, cap, text, tune_hz, clk_pct);
+}
+
 int Bench_Mfsk8Decode(const float32_t* x, size_t n, char* out, size_t out_sz, mfsk16_result_t* res)
 {
     return MfskDecode(&m8_geom, x, n, out, out_sz, res);

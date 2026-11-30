@@ -60,6 +60,18 @@
 static SitorRx navtex_rx;
 #endif
 
+#ifdef USE_MFSK_PROCESSOR
+#include "../digi/mfsk_rx.h"
+/* One instance for both members of the family.  They are the same receiver with a different tone
+ * geometry, and 12,992 bytes each is not a pair the F407 has; switching MFSK16 to MFSK8 reinitializes
+ * the one object instead, which is also what a mode change should do to a receiver that had been
+ * following a station on a different set of frequencies. */
+static MfskRx mfsk_rx;
+static const MfskRx_Geometry* mfsk_geom;
+static float mfsk_hold;                       // slow peak of the block energies: the carrier reference
+static uint8_t mfsk_carrier;                  // and whether this block is above half of it
+#endif
+
 #ifdef USE_HELL_PROCESSOR
 #include "../digi/hell_rx.h"
 
@@ -1360,6 +1372,68 @@ static void AudioDriver_RxProcessor_Navtex(float32_t * const src, int16_t blockS
 }
 #endif
 
+#ifdef USE_MFSK_PROCESSOR
+/* Both members are fed from the same 12 kHz stream as the two FSK modems and Hellschreiber, and need the
+ * same thing from the operator: the tone bank aimed so that its first tone lands on MFSK_RX_BASE_HZ, with
+ * a filter wide enough for the whole bank (1 kHz to 1.23 kHz on MFSK16, and the same on MFSK8, which
+ * buys its extra characters with twice as many tones at half the spacing rather than with more width).
+ *
+ * The one thing the mode needs that the others do not is the keyup.  Its interleaver counts blocks of
+ * eight symbols from the start of the transmission, and every one of the eight possible alignments sounds
+ * identical in the audio, so the receiver either is told where the message began or has to discover it by
+ * trial, at about five blocks of text per attempt.  A carrier gate is enough to be told: this seam has the
+ * same audio the demodulator does, the block energies show where the station came on, and the moment the
+ * envelope returns to the level it holds for the contact is the moment its symbol counting starts. */
+static void AudioDriver_RxProcessor_Mfsk(float32_t * const src, int16_t blockSize)
+{
+    const MfskRx_Geometry* want = is_demod_mfsk8() ? &MfskRx_Mfsk8 : &MfskRx_Mfsk16;
+    if (mfsk_geom != want)
+    {
+        MfskRx_Init(&mfsk_rx, want, 12000.0f, MFSK_RX_BASE_HZ);
+        mfsk_geom = want;
+        mfsk_hold = 0.0f;
+        mfsk_carrier = 0;
+        UiDriver_NavtexClear();
+    }
+
+    float peak = 0.0f;
+    for (uint16_t idx = 0; idx < blockSize; idx++)
+    {
+        const float v = src[idx] < 0.0f ? -src[idx] : src[idx];
+        if (v > peak) peak = v;
+    }
+    // rises at once, falls over about a second and a half: long enough that a space between characters or
+    // a short fade is not read as the carrier going away, short enough that a station that has stopped is
+    if (peak > mfsk_hold) mfsk_hold = peak;
+    else mfsk_hold -= mfsk_hold * (1.0f / 40.0f);
+    const uint8_t on = (mfsk_hold > 100.0f) && (peak > 0.5f * mfsk_hold);
+    if (on && !mfsk_carrier)
+    {
+        // a keyup: the first block of what follows is the transmitter's block zero
+        MfskRx_Keyup(&mfsk_rx);
+        UiDriver_NavtexClear();
+    }
+    mfsk_carrier = on;
+
+    for (uint16_t idx = 0; idx < blockSize; idx++)
+    {
+        // a sample can finish an interleaver block and so deliver several characters, which is what the
+        // queue in the receiver is for; see MfskRx_GetChar
+        if (MfskRx_Sample(&mfsk_rx, src[idx]))
+        {
+            int ch;
+            while ((ch = MfskRx_GetChar(&mfsk_rx)) >= 0)
+            {
+                UiDriver_NavtexPutChar((char) ch);
+            }
+        }
+    }
+    UiDriver_NavtexStatus((uint8_t) MfskRx_Locked(&mfsk_rx),
+                          MfskRx_Confidence(&mfsk_rx),
+                          (uint32_t) mfsk_rx.characters);
+}
+#endif
+
 #ifdef USE_HELL_PROCESSOR
 /* Seven pixels make a column, in the order the transmitter keys them: bit 0 is the top row of the
  * glyph.  That grouping is the only assembly done here on purpose.  Six columns make a character, but
@@ -2597,6 +2671,13 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
         if (is_demod_navtex())
         {
             AudioDriver_RxProcessor_Navtex(a_buffer[0], blockSizeDecim);
+        }
+#endif
+
+#ifdef USE_MFSK_PROCESSOR
+        if (is_demod_mfsk())
+        {
+            AudioDriver_RxProcessor_Mfsk(a_buffer[0], blockSizeDecim);
         }
 #endif
 

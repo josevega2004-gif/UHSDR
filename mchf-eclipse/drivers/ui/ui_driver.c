@@ -591,7 +591,10 @@ void UiDriver_TextMsgClear()
     ui_txt_msg_update = true;
 }
 
-#ifdef USE_NAVTEX
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+/* The page is NAVX's, and MFSK writes to it too: both modes produce a stream of decoded characters and
+ * neither has the line structure that would make a different display worthwhile. The mode that wants it
+ * is decided by is_demod_text_page() rather than by a second copy of the buffer and the drawer. */
 // The page itself is sized by NAVTEX_PAGE_MAX in the header, which is deliberately more than any
 // screen can show: the drawer decides how many rows and columns fit from the font it is given, and the
 // producer must not disagree with it.
@@ -1512,6 +1515,13 @@ void UiDriver_ModeSpecificDisplayClear(uint8_t dmod_mode, uint8_t digital_mode)
 			UiDriver_HellClear();
 			break;
 #endif
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+		case DigitalMode_MFSK16:
+		case DigitalMode_MFSK8:
+			UiDriver_NavtexClear();
+			UiSpectrum_InitCwSnapDisplay(false);
+			break;
+#endif
 		default:
 			break;
 		}
@@ -1561,6 +1571,15 @@ void UiDriver_ModeSpecificDisplayPrepare(uint8_t dmod_mode, uint8_t digital_mode
 			// a fresh sheet when the mode is entered: the receiver keeps its lock across a mode change,
 			// so the columns it had already produced would otherwise be painted over the new spectrum
 			UiDriver_HellClear();
+			break;
+#endif
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+		case DigitalMode_MFSK16:
+		case DigitalMode_MFSK8:
+			// the same argument as the HELL sheet, and the same reason the receiver is reinitialized by
+			// the audio seam rather than here: a page of the previous station's text over a new
+			// spectrum looks like a reception, and is not one
+			UiDriver_NavtexClear();
 			break;
 #endif
 		default:

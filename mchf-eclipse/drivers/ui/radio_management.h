@@ -296,6 +296,8 @@ typedef enum
     DigitalMode_BPSK,
     DigitalMode_NAVTEX,       // appended, not inserted: digital_mode is stored in the EEPROM image
     DigitalMode_HELL,         // appended for the same reason as NAVTEX
+    DigitalMode_MFSK16,       // appended for the same reason: an EEPROM value range, never renumbered
+    DigitalMode_MFSK8,
     DigitalMode_Num_Modes
 } digital_modes_t;
 
@@ -305,7 +307,9 @@ typedef enum
  * offering it.  The menu row, the mode box and the EEPROM entry all ask for this rather than naming an
  * entry of the enum themselves, so one option cannot widen one of the three and leave the others short.
  */
-#if defined(USE_HELL_PROCESSOR)
+#if defined(USE_MFSK_PROCESSOR)
+#define DIGITAL_MODE_LAST     DigitalMode_MFSK8
+#elif defined(USE_HELL_PROCESSOR)
 #define DIGITAL_MODE_LAST     DigitalMode_HELL
 #elif defined(USE_NAVTEX)
 #define DIGITAL_MODE_LAST     DigitalMode_NAVTEX
@@ -411,6 +415,38 @@ inline bool is_demod_navtex()
 inline bool is_demod_hell()
 {
 	return ts.dmod_mode == DEMOD_DIGI && ts.digital_mode == DigitalMode_HELL;
+}
+
+#ifdef USE_MFSK_PROCESSOR
+inline bool is_demod_mfsk16()
+{
+	return ts.dmod_mode == DEMOD_DIGI && ts.digital_mode == DigitalMode_MFSK16;
+}
+
+inline bool is_demod_mfsk8()
+{
+	return ts.dmod_mode == DEMOD_DIGI && ts.digital_mode == DigitalMode_MFSK8;
+}
+
+inline bool is_demod_mfsk()
+{
+	return is_demod_mfsk16() || is_demod_mfsk8();
+}
+#endif
+
+/* Which modes want the decoded-text page in place of the waterfall.  NAVX was the first, and MFSK prints
+ * text the same way, so the page and its status line are shared rather than duplicated: one drawer, one
+ * buffer, and the modes that need it named here.  It is a predicate instead of an #ifdef at the drawing
+ * site because a build can have either, both, or neither of the two receivers. */
+inline bool is_demod_text_page()
+{
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+	if (is_demod_navtex()) return true;
+#ifdef USE_MFSK_PROCESSOR
+	if (is_demod_mfsk()) return true;
+#endif
+#endif
+	return false;
 }
 
 inline void RadioManagement_TxRxSwitching_Disable()

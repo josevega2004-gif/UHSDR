@@ -39,7 +39,7 @@ SHIM     = shim
 BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o mfsk8.o \
              mfsk_common.o olivia.o softdds_host.o
 DIRDIR   = ../../drivers/digi
-FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o
+FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o mfsk_rx.o
 
 CC       ?= gcc
 # -MMD -MP: the bench allocates the firmware's structs on its own stack, so a stale object compiled
@@ -81,6 +81,9 @@ uhsdr_math.o: ../../misc/uhsdr_math.c
 # and the reference modem in navtex.c reads the same alphabet tables it does
 hell_rx.o: ../../drivers/digi/hell_rx.c ../../drivers/digi/hell_rx.h
 	$(CC) $(CFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
+
+mfsk_rx.o: ../../drivers/digi/mfsk_rx.c ../../drivers/digi/mfsk_rx.h
+	$(CC) $(CFLAGS) $(FWCFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
 
 sitor_rx.o: ../../drivers/digi/sitor_rx.c ../../drivers/digi/sitor_rx.h
 	$(CC) $(CFLAGS) $(FWCFLAGS) $(DEFINES) $(INCLUDES) -c -o $@ $<
@@ -172,6 +175,12 @@ mfsk16: digi_bench
 # read against each other.
 mfsk8: digi_bench
 	@./digi_bench mfsk8
+
+# The streaming MFSK receiver (drivers/digi/mfsk_rx.c) graded on the same takes as mfsk16 and mfsk8:
+# one sample at a time, so what this step measures is what the radio loses by not having the whole take -
+# the characters spent finding a symbol clock, and the clock errors it can follow.
+mfsk-stream: digi_bench
+	@./digi_bench mfsk-stream
 
 # Olivia: 32 tones at 31.25 Bd, two tones a symbol, interleaved over 8 characters
 olivia: digi_bench

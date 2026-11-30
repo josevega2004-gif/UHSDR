@@ -308,6 +308,8 @@ const char* const digimodes[DigitalMode_Num_Modes] =
     [DigitalMode_BPSK] = "BPSK",
     [DigitalMode_NAVTEX] = "NAVX",
     [DigitalMode_HELL]   = "HELL",
+    [DigitalMode_MFSK16] = "MFS1",
+    [DigitalMode_MFSK8]  = "MFS8",
 };
 
 static void RadioManagement_SetCouplingForFrequency(uint32_t freq);

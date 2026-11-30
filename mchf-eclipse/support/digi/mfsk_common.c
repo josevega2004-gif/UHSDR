@@ -295,6 +295,12 @@ size_t MfskMaxSamples(const mfsk_geom_t* g)
 
 size_t MfskGenerate(const mfsk_geom_t* g, float32_t* out, size_t cap, const char* text, float tune_hz)
 {
+    return MfskGenerateClk(g, out, cap, text, tune_hz, 0.0f);
+}
+
+size_t MfskGenerateClk(const mfsk_geom_t* g, float32_t* out, size_t cap, const char* text,
+                       float tune_hz, float clk_pct)
+{
     static uint8_t bits[8192], coded[8192], tx[8192];
     const size_t nb = Mf_EncodeText(text, 300, g->bits, bits, sizeof(bits));
     const size_t nblocks = nb / (size_t)(MF_SYM_PER_BLOCK * g->bits / 2);
@@ -302,10 +308,14 @@ size_t MfskGenerate(const mfsk_geom_t* g, float32_t* out, size_t cap, const char
     Mf_Interleave(coded, tx, nblocks, g->bits);
 
     const size_t nsym = nblocks * (size_t)MF_SYM_PER_BLOCK;
-    const size_t total = nsym * (size_t)g->symbol_samples;
+    // clk_pct scales the samples per symbol; the accumulated remainder carries a fraction from one
+    // symbol to the next so the take does not gain or lose a sample every so often and smear the grid
+    const double sym_len = (double)g->symbol_samples * (1.0 + (double)clk_pct / 100.0);
+    const size_t total = (size_t)(sym_len * (double)nsym);
     if (total > cap) return 0;
 
     size_t k = 0;
+    double pos = 0.0;
     double phase = 0.0;
     for (size_t s = 0; s < nsym; s++)
     {
@@ -313,7 +323,10 @@ size_t MfskGenerate(const mfsk_geom_t* g, float32_t* out, size_t cap, const char
         for (int b = 0; b < g->bits; b++) tone |= (int)tx[s * g->bits + b] << b;
         const double f = g->base_hz + (double)tune_hz + g->spacing_hz * (double)tone;
         const double step = 2.0 * M_PI * f / MF_RATE;
-        for (int i = 0; i < g->symbol_samples; i++, k++)
+        pos += sym_len;
+        const int this_sym = (int)pos;
+        pos -= (double)this_sym;
+        for (int i = 0; i < this_sym; i++, k++)
         {
             out[k] = (float32_t)(0.4 * sin(phase));
             phase += step;

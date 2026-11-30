@@ -203,6 +203,15 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi mfsk8
 
+      # The streaming MFSK receiver that the radio actually compiles, graded on the same takes as the two
+      # reference tables above: one sample at a time, a symbol clock found from the tone straddles and
+      # tracked, and the interleaver block phase either given by the caller's keyup or hunted on the
+      # alphabet. The step exists so the difference between the modem and the receiver stays a measured
+      # number instead of a claim in a comment.
+      - name: Run the streaming MFSK receiver
+        working-directory: mchf-eclipse
+        run: make -C support/digi mfsk-stream
+
       - name: Run the Olivia reference modem
         working-directory: mchf-eclipse
         run: make -C support/digi olivia

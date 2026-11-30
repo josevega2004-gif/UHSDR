@@ -2980,3 +2980,117 @@ column when the paper is full.
   marker, which is where the carrier has to sit, and the status line shows `lock`/`find`, the pixel
   period the grid chose (in samples, two decimals: it is the number that says whether the station is at
   122.5 Bd or something else), and the columns received.
+
+## MFSK in the radio, `USE_MFSK_PROCESSOR`
+
+`drivers/digi/mfsk_rx.c` is a streaming receiver for both members of the family: `MFS1` and `MFS8` in the
+digital mode list beside `RTTY`, `BPSK`, `NAVX` and `HELL`, fed from the same 12 kHz decimated stream
+inside the same `sampleRateDecim == 12000` guard, and printed on the text page that `NAVX` uses.  One
+option adds both modes, because they are one receiver with a different tone geometry, and one instance
+serves both - switching between them reinitializes it rather than allocating a second one.
+
+It is off by default for the usual reason.  `sizeof(MfskRx)` is 8,376 bytes without the bench's debug
+arrays (the `mfsk-stream` table prints 12,992, which includes 4,608 bytes of decision trace that no radio
+build contains), and the option costs 9,064 bytes of `.bss` in a linked image - the receiver, plus the
+512-character text page and its status, which a `USE_NAVTEX` build already had and a stock build did not.
+The flash cost is 6,928 bytes.
+
+| build | headroom |
+|---|---|
+| as it ships today, no options | 96,304 |
+| `USE_MFSK_PROCESSOR` alone | 87,248 |
+| `USE_NAVTEX` + `USE_HELL_PROCESSOR` + `USE_MFSK_PROCESSOR` | 53,536 |
+| convolution 256 + `USE_MFSK_PROCESSOR` | 31,780 |
+| F7, all three receivers | 120,188 |
+| H7, all three receivers | 419,764 |
+
+`USE_NAVTEX` + `USE_HELL_PROCESSOR` + `USE_MFSK_PROCESSOR` links on the small-build F4 and on the
+480x320 ILI9486 layout at the same headroom as on the default layout; F7 with all three sits at 120,188
+and H7 at 419,764.
+
+Three-receiver F4 builds sit at 53,536, which is comfortable; the tight combination in this tree is still
+convolution 256 with both other receivers as well (6,572, the `USE_HELL_PROCESSOR` table above), and adding
+MFSK to *that* one has not been measured.
+
+### What the mode gave up for being causal
+
+`make -C support/digi mfsk-stream` runs the receiver over the same takes the two reference tables grade and
+scores it the same way, with one addition: a streaming receiver cannot have heard the start of a message it
+was not yet listening for, so the table finds the offset at which the receiver's text best matches the
+truth, charges the skipped prefix once, and prints it in a `skip` column rather than hiding it.
+
+| row | MFSK16 CER | MFSK8 CER | skip |
+|---|---|---|---|
+| clean, snr 20, snr 10, snr 3, burst 2 | 7.7 % | 22-24 % | 2, 3 |
+| snr -6 | 16.9 % | 24 % | 2, 3 |
+| snr -12 | 53.1 % | 61.6 % | 5, 11 |
+| snr -16 | never finds a clock | never finds a clock | - |
+| clk +1 % / clk -1 % | 40.0 / 27.7 % | 62.4 / 21.6 % | 2, 3 |
+| clk +4 % | 60.0 % | 65.6 % | 2, 5 |
+| noise only | 100 %, invents nothing | 100 %, invents nothing | - |
+
+Read the `clean` rows as: from the third character on, MFSK16 is *exact* at every SNR down to 3 dB, which is
+what the reference modem achieves and what the port was required to keep.  What it cannot keep is the
+bottom: the reference decodes the -16 dB take at 7.7 % CER and the receiver never finds a symbol clock in
+it, because the receiver's timing comes from the boundaries between symbols and at that SNR the
+concentration does not fall and recover cleanly enough for them to be believed.  The two clock rows are the
+flip side: MFSK8 at -1 % is *better* than the same member's clean row, which says the tracked period, not
+the fixed one, is what the receiver prefers.
+
+Two measurements changed the design of this receiver, and both are worth keeping in ink because they are
+properties of the mode, not of this code.
+
+* **Tone concentration is a plateau, not a peak.**  The intent was the obvious one: slide the decision grid
+  to where one tone holds most of the window's energy.  Measured, that ratio is 1.000 across a tenth of a
+  symbol either side of the aligned window, and only falls to a half half a symbol away - so its argmax
+  lands wherever the noise happens to put it.  The first version of the acquisition locked onto the
+  shoulder of that plateau, reported a lock, and decoded 100 % wrong text on clean audio.  What is sharp
+  is the *straddle*: a window of one symbol covering two symbols equally holds two tones equally, and the
+  middle of that fall is a point a few samples wide.  Even that is not where the receiver marks the
+  boundary, because the winner changes hands two or three times across the straddle zone (the ratio in the
+  middle is nearer 35:35:30 than 50:50, since a partial window leaks into the whole comb); measuring the
+  handover instead of the fall gave crossovers +-95 samples around the truth on a take with no rate error
+  in it, and dragged the tracked period to its +-3 % clamp.  The mark in use is the *centre of the dip*,
+  and the distance from it to a boundary is learned from the histogram of dips rather than assumed from
+  the arithmetic, because it is 384-plus-something and the something depends on the tones involved.
+* **The Viterbi metric cannot see the interleaver phase, and the alphabet can.**  MFSK's interleaver is a
+  transpose over eight symbols, so a receiver must know which group of eight the transmitter counted, and
+  nothing in the audio says: all eight phases sound identical.  The natural test - run the trellis and
+  watch the survivor's distance, which is what the code is for - measures **zero for all eight phases** on
+  clean audio, because every bit sequence is a legal convolutional encoder input; a permuted stream is not
+  an impossible codeword, it is a different message, and the decoder has nothing to compare it against.
+  What does know is the Varicode: 98.6 % of the codes the framer cuts out are in the table at the right
+  phase and 66-84 % at each of the seven wrong ones, which is a thin margin, so the receiver's hunt
+  decides on ten framed codes and not on one block.  The radio does not normally have to hunt: the seam in
+  `audio_driver.c` watches the block energies for a carrier coming up and tells the receiver where the
+  transmission began, which turns eight attempts into arithmetic.  The cost of the fallback is what the
+  acquisition rows show, and the cost of being wrong is text that looks plausible and is not, which is
+  why the hunt exists at all.
+
+One more, smaller, because it took the longest to find: the traceback's path memory must be one row deeper
+than the traceback depth.  At exactly 48 the survivor of the step coming due sits in the slot the current
+step is writing, so the oldest bit of every walk was read from under the newest one; the tone decisions
+were right, the code distance was right, and the text came out with every character doubled.
+
+### What this mode does not have, and is not pretending to
+
+* **No transmitter.**  `mfsk_rx.c` is a receiver; `mfsk_common.c` generates MFSK audio for the bench and is
+  a host file.  TX in `MFS1`/`MFS8` is the analog path, exactly as in `NAVX` and `HELL`.
+* **No on-air capture.**  Every number above is synthesized by the generator in this directory.  The
+  `mfsk16-wav` and `mfsk8-wav` verbs exist to grade a recording against the reference modem, and nothing
+  has yet graded a recording against *this* receiver: it has never seen a take it did not write.
+* **The acquisition prefix is gone.**  Eight symbols of audio before the clock histogram is believed, and
+  the receiver decides nothing until then.  On MFSK16 that is two characters of a 26-character message; on
+  MFSK8, whose symbols are 128 ms, it is three of 25.  Lowering the acquisition to six symbols shortens
+  both and loses the lock at the bottom of the SNR ladder, which is the trade the table's `-12` rows sit on.
+* **A station more than 3 % off its nominal rate is not followed.**  That is the clamp in the tracking
+  loop, chosen because nothing in this family of transmitters is anywhere near it, and the `clk +4 %` row
+  is the measurement that says what happens when one is: the period pins at the clamp, the decisions run off
+  the plateau, and half the message is lost.  The reference modem, fitted per take, would simply have
+  fitted a longer symbol and lost nothing - which is the honest difference between the two, and the reason
+  both are in the tree.
+* **Tuning is the operator's job and it is a sharp one.**  The markers drawn in the spectrum show the bank:
+  1 kHz to 1.23 kHz on MFSK16, and the same top on MFSK8, whose extra characters are bought with 32 tones at
+  half the spacing rather than with more width.  Half a tone spacing of tuning error is fatal in the
+  reference table (93 % on MFSK16, 97 % on MFSK8) and the streaming receiver inherits that exactly, since it
+  reads the same filters.

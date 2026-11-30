@@ -30,6 +30,9 @@
 #ifdef USE_HELL_PROCESSOR
 #include "../../digi/hell_rx.h"   // relative, as in audio_driver.c: drivers/digi is not an include path
 #endif
+#ifdef USE_MFSK_PROCESSOR
+#include "../../digi/mfsk_rx.h"   // MFSK_RX_BASE_HZ and the width of the bank, for the mode markers
+#endif
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -320,6 +323,18 @@ static void UiSpectrum_UpdateSpectrumPixelParameters()
                 // clock is measured
                 mode_marker[0] = HELL_RX_TONE_HZ;
                 sd.marker_num = 1;
+                break;
+#endif
+#ifdef USE_MFSK_PROCESSOR
+            case DigitalMode_MFSK16:
+            case DigitalMode_MFSK8:
+                // the whole bank, not a tone: MFSK puts one symbol in each of 16 (MFSK16) or 32 (MFSK8)
+                // filters spaced by the symbol rate, all of them inside 242 Hz above MFSK_RX_BASE_HZ, and
+                // what the operator has to see is whether that span is inside the passband and centred -
+                // half a tone spacing off is the end of the decode, see the reference table's tune rows
+                mode_marker[0] = MFSK_RX_BASE_HZ;
+                mode_marker[1] = MFSK_RX_BASE_HZ + (is_demod_mfsk8() ? 31 * 7.8125f : 15 * 15.625f);
+                sd.marker_num = 2;
                 break;
 #endif
             default:
@@ -1187,7 +1202,7 @@ static void UiSpectrum_DrawHellPaper(void)
 }
 #endif
 
-#ifdef USE_NAVTEX
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)   // MFSK text arrives on the same page
 /* The NAVTEX text page, drawn in the rectangle the waterfall would have used.
  *
  * Rows and columns are computed from the font and the waterfall geometry rather than written down, for
@@ -1668,10 +1683,11 @@ static void UiSpectrum_RedrawSpectrum()
 			}
 			else
 #endif
-#ifdef USE_NAVTEX
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
     			// NAVX takes the waterfall's space: the text page is what a NAVTEX operator needs, the
     			// waterfall is what everyone else needs, and the screen has room for one of them here.
-    			if (is_demod_navtex())
+    			// MFSK is the same kind of mode - text, arriving, worth more than the waterfall.
+    			if (is_demod_text_page())
     			{
     				UiSpectrum_DrawNavtexText();
     			}

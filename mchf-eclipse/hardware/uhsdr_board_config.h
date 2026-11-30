@@ -210,6 +210,19 @@
 // #define USE_HELL_PROCESSOR
 
 // OPTION
+// MFSK16 and MFSK8, the two members of the ZL1BPU/IZ8BLY family.  Both are the same receiver
+// (drivers/digi/mfsk_rx.c) with a different tone geometry, so one switch adds both modes and the panel
+// offers whichever the build has.  Off by default because of the RAM: sizeof(MfskRx) is 12,992 bytes,
+// half of what the NAVX receiver costs and more than twice what Hellschreiber costs, and the F407 has
+// 128 kB of it in every configuration.  What is bought for that is graded by "make -C support/digi
+// mfsk-stream": exact text from the third character of a clean MFSK16 message on, 7.7 % character error
+// at 3 dB, and a symbol clock that follows a station 1 % off its nominal rate - which the reference
+// modem, fitted to the whole take, cannot do because it has no clock to follow.  It also loses the lock
+// at -16 dB, where the whole-take modem still decodes: the straddles that mark the symbol boundaries are
+// what the streaming receiver runs on, and at that SNR they stop arriving.  See support/digi/README.md.
+// #define USE_MFSK_PROCESSOR
+
+// OPTION
 #define USE_USBHOST
 #ifdef USE_USBHOST
     // define additional USBHOST related "switches" only here!
