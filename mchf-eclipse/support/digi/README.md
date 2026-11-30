@@ -3089,8 +3089,78 @@ were right, the code distance was right, and the text came out with every charac
   the plateau, and half the message is lost.  The reference modem, fitted per take, would simply have
   fitted a longer symbol and lost nothing - which is the honest difference between the two, and the reason
   both are in the tree.
-* **Tuning is the operator's job and it is a sharp one.**  The markers drawn in the spectrum show the bank:
-  1 kHz to 1.23 kHz on MFSK16, and the same top on MFSK8, whose extra characters are bought with 32 tones at
-  half the spacing rather than with more width.  Half a tone spacing of tuning error is fatal in the
-  reference table (93 % on MFSK16, 97 % on MFSK8) and the streaming receiver inherits that exactly, since it
-  reads the same filters.
+* **Tuning is the operator's job, and it is sharper than the mode's own.**  See the next section: the number
+  that matters is about 2 Hz, not the half-tone-spacing (7.8 Hz, 3.9 Hz) that the reference table's tune rows
+  describe, and for a reason that has nothing to do with MFSK.
+  The markers drawn in the spectrum show the bank - 1 kHz to 1.23 kHz on both members - and that is what they
+  are for: they are a +-200 Hz instrument, not a +-2 Hz one.
+
+### The bank's grid, which is the reason tuning is tight
+
+`mfsk-stream` has a tuning section because the first thing it measured was nonsense: the receiver did not
+find a clock at 1 Hz of mistuning, did not find one at 4, and did not find one when *both* the station and
+the receiver were moved together, which is not mistuning at all.  That last row is what gave it away.  The
+bank is an exact one-symbol DFT - the update adds the newest sample and subtracts the sample one symbol ago,
+and that subtraction is what makes the sum slide instead of being rebuilt - and it is a cancellation only if
+every tone completes a whole number of cycles inside the window.  At the mode's own spacing it does:
+1000 Hz, 1015.625 Hz, 1031.25 Hz are 64, 65 and 66 cycles of a 768-sample window at 12 kHz.  One hertz off,
+the endpoints leave a residue, the residue is what the concentration is measured against, the straddles the
+clock is built from flatten, and the receiver finds no clock in audio the reference modem copies character
+for character.
+
+`MfskRx_Init` now rounds its aim onto that grid.  The rows are still in the table, renamed, because they say
+two different things:
+
+| row | what moved | CER % | needle |
+|---|---|---|---|
+| `bank off grid` (1001 Hz bank and station) | both, off grid | 7.7 | -0.4 |
+| `station +1` / `station +2` / `station -2` | station only | 7.7 / 7.7 / 7.7 | 2.7 / 3.1 / -1.0 |
+| `station +4` | station only, a quarter spacing | 33.8 | 1.2 |
+| `station -4` | station only | 54.6 | -1.0 |
+| `station +8` | station only, half a spacing | 57.7 | 1.7 |
+| `station +15.625` | station only, a whole spacing | 99.2 | 1.0 |
+
+The grid rows decode perfectly, which is the fix being real.  The station rows are the mode: within about an
+eighth of a spacing - 2 Hz on MFSK16, and rather less on MFSK8, whose spacing is half as wide - the copy is
+the clean figure exactly; past a quarter it degrades; and at a whole spacing it is worse than garbage,
+because the comb lands on itself shifted by one tone, every symbol is plausible, the code corrects nothing,
+and the text comes out fluent and wrong.
+
+Why not simply follow the station, since the receiver already follows its clock?  Because the correction and
+the grid are incompatible: moving the bank to chase a station is moving it off the grid, which is the failure
+above.  Both attempts at it are in the history of this file and both measured worse than doing nothing - a
+tracker that re-aimed the bank every half hertz cost the low-SNR rows several points of character error, and
+a pre-lock search that scored candidate aims from the ring could not tell 4 Hz of error from noise (0.85
+against 0.87 mean concentration, when the spread between seeds is 0.03).  A bank that cannot move is the
+honest constraint, so the measurement is reported and the dial is the thing that moves - the dial has no
+grid, and the receiver's own frequency is continuous.
+
+`MfskRx_TuneHz()` is that report: the asymmetry of the leakage into the two tone filters either side of
+whichever tone just won, in hertz, averaged.  The `needle` column above is it.  It is honest where it matters
+- within a couple of hertz of dead centre it reads the truth to better than 2 Hz, and on a centred station
+it reads nothing at all, which is the property a tuning aid has to have before it can be trusted - and it
+compresses and then lies beyond that, because the same estimator is being asked to be linear over a range
+where the leakage has already run to the next filter.  It is a needle for the last two hertz, not a
+pull-in mechanism.
+
+### What the operator actually needs, and what the radio already has
+
+Put together, the mode asks for three things, and only one of them is a filter:
+
+* **Getting the 234 Hz bank into the passband** is a coarse job and the markers do it.  Both members span
+  1 kHz to 1.23 kHz of the receiver's audio, which the two mode markers bracket.  Nothing narrower than the
+  500 Hz SSB filter should be used, and no new coefficients are needed for the mode: the bank *is* the
+  selectivity, 16 filters 15.6 Hz wide or 32 filters 7.8 Hz wide, and anything the radio puts in front of
+  them only has to not get in their way.
+* **The last few hertz** is a fine job and it is beyond what markers can do: 2 Hz on a display that is
+  240 pixels across 2.4 kHz is a twelfth of a pixel.  This is what the spectrum zoom is for - its Zoom FFT
+  is a real decimated transform rather than an interpolation, so at 32x the bin spacing is about 2.9 Hz and
+  a station can be seen to sit inside or across the markers.  The carrier snap (`snap_enable`, the same
+  mechanism BPSK uses) measures a peak bin to better than a bin by three-point interpolation, which at that
+  zoom is the right order of accuracy - but it locks onto the loudest tone, and which of sixteen tones is
+  loudest changes every symbol, so what BPSK wants is not what MFSK needs.  A comb has to be centred on its
+  centroid, not peaked on its maximum.  That is not built yet.  Until it is, `MfskRx_TuneHz` is the number
+  to put on the screen beside the text.
+* **Roughly right carrier, then a station that drifts** is what the clock loop already handles: +-3 % of
+  symbol rate is followed, and a station whose transmitter wanders a hertz over a minute is inside what the
+  needle reports.

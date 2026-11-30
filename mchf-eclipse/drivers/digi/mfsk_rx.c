@@ -159,6 +159,26 @@ void MfskRx_Init(MfskRx* s, const MfskRx_Geometry* g, float32_t sample_rate_hz, 
     s->emit_bit = -1;
     for (int st = 0; st < 64; st++) s->metric[0][st] = (uint16_t)(st == 0 ? 0 : 60000);
 
+    /* Snap the aim onto the bank's own grid, which is the difference between a receiver that works and one
+     * that never finds a clock, and it has nothing to do with where the station is.
+     *
+     * The update in MfskRx_Sample is an exact one-symbol DFT: it adds the newest sample and subtracts the
+     * sample one symbol ago, and that is what makes the sum slide instead of being rebuilt. The subtraction
+     * is only a cancellation if every tone in the bank completes a whole number of cycles inside the window.
+     * At fs/sym hertz - 15.625 on MFSK16, 7.8125 on MFSK8, the mode's own tone spacing - it does, and the sum
+     * is exact. One hertz away it does not: the endpoints leave a residue, the residue is what the
+     * concentration gets measured against, the straddles the clock is built from flatten out, and the
+     * receiver reports no clock at all on audio that the reference modem copies character for character.
+     *
+     * So the aim is rounded to the nearest multiple of the grid before anything else uses it. The cost is
+     * that the bank cannot be aimed at an arbitrary frequency, which turns out not to matter: what the mode
+     * cares about is the station's offset from the bank, not either one's offset from the transmitter's
+     * nominal audio, and a station a hertz off the centre of a 15.6 Hz filter is a station heard perfectly.
+     * Both halves of that are in the table: a station moved a hertz off an aimed bank decodes exactly as
+     * well as an aligned one, and a bank and station moved a hertz off the grid together decode nothing. */
+    const float32_t grid = sample_rate_hz / (float32_t)sym;
+    base_hz = lrintf(base_hz / grid) * grid;
+
     // c_k = e^(-j 2 pi f_k / fs), one complex multiply per tone per sample. The rotation is what makes
     // the sum slide instead of being recomputed: 16 or 32 tones, once a sample, at 12 kHz.
     for (int k = 0; k < g->tones; k++)
@@ -511,6 +531,38 @@ static void mfsk_frame_bit(MfskRx* s, int bit)
 /* One symbol's tone index into the coding. Kept separate from the audio path so the bench can feed the
  * trellis the decisions it knows are right and see whether a bad text is a clock fault or a coding
  * fault, which is the same division the SITOR table makes with its ideal column. */
+/* The station's offset from the bank, read off the leakage either side of the tone that just won.
+ *
+ * Three numbers, two divides, once a symbol, from filters that are already computed: this is not a loop and
+ * it moves nothing, which is the whole point of leaving it here rather than closing it. A correction would
+ * have to move the bank off the grid the bank only works on (see MfskRx_Init), so the correction belongs one
+ * level out, on the dial, which is continuous and has no such restriction. What the receiver can do is say
+ * which way to turn.
+ *
+ * The shape of the reading is worth knowing before it is used. It is a fraction of a spacing, not of a hertz:
+ * (c - a) / (c + a), where c and a are the energies of the next tone up and the next tone down, so it runs
+ * towards plus or minus one as a station walks from one filter's centre to the next one's, and it means
+ * something only while the clock is holding, because a mistimed window leaks for that reason instead. The
+ * two tones at the ends of the bank have no neighbour on one side and contribute nothing: one symbol in
+ * eight on MFSK16, one in sixteen on MFSK8. */
+static void mfsk_tune_read(MfskRx* s, int32_t tone)
+{
+    if (tone <= 0 || tone + 1 >= s->g->tones) return;
+    const float32_t a = s->acc_i[tone - 1] * s->acc_i[tone - 1] + s->acc_q[tone - 1] * s->acc_q[tone - 1];
+    const float32_t c = s->acc_i[tone + 1] * s->acc_i[tone + 1] + s->acc_q[tone + 1] * s->acc_q[tone + 1];
+    const float32_t tot = a + c;
+    if (tot < 1e-18f) return;
+    const float32_t hz = (c - a) / tot * 0.5f * s->g->spacing_hz;
+    s->f_reads++;
+    const float32_t n = s->f_reads < 8u ? 8.0f : (float32_t)s->f_reads;
+    s->f_err += (hz - s->f_err) / n;
+}
+
+float32_t MfskRx_TuneHz(const MfskRx* s)
+{
+    return s->f_err;
+}
+
 static void mfsk_decide(MfskRx* s, int tone)
 {
     s->symbol_index++;
@@ -608,6 +660,7 @@ int MfskRx_Sample(MfskRx* s, float32_t x)
             s->sym_ref_set = 1;
             s->block_phase = s->pending;
         }
+        mfsk_tune_read(s, s->win_tone);          // before the decision is used: same window, same tone
         mfsk_decide(s, s->win_tone);
 
         // and the next one is the next whole symbol off the anchor. mfsk_arm is the only place the grid

@@ -2266,6 +2266,7 @@ typedef struct
     float snr_db, qsb_rate, qsb_depth, tune_hz, clk_pct;
     int   burst_symbols;
     int   no_signal;
+    int   station_only;     // move the transmitter and leave the receiver aimed where it always was
     float max_cer;
     float floor_seeds[TABLE_SEEDS];
     int   must_lock;              // the receiver has to claim a clock at all on this row
@@ -2298,6 +2299,17 @@ static int mfsk_stream_member(const char* which)
         { .name = "clk -1 %",     .snr_db = 20.0f, .clk_pct = -1.0f, .max_cer = 25.0f, .must_lock = 1 },
         { .name = "clk +4 %",     .snr_db = 20.0f, .clk_pct = 4.0f,  .max_cer = 70.0f, .must_lock = 1 },
         { .name = "noise only",   .snr_db = 0.0f,  .no_signal = 1,   .max_cer = 100.0f, .must_lock = 0 },
+        // MFSK8 tones are 7.8 Hz apart, so these are fractions of that, not of the 15.6 the other member
+        // uses. The limits here are deliberately wide: the point of adding the rows is to measure the
+        // shape, and only then to decide what is acceptable and what the receiver has to correct.
+        { .name = "bank off grid", .snr_db = 20.0f, .tune_hz = 1.0f,  .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "station +1",   .snr_db = 20.0f, .tune_hz = 1.0f,  .station_only = 1, .max_cer = 25.0f, .must_lock = 1 },
+        { .name = "station +2",   .snr_db = 20.0f, .tune_hz = 2.0f,  .station_only = 1, .max_cer = 40.0f, .must_lock = 1 },
+        { .name = "station -2",   .snr_db = 20.0f, .tune_hz = -2.0f, .station_only = 1, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "station +4",   .snr_db = 20.0f, .tune_hz = 4.0f,  .station_only = 1, .max_cer = 30.0f, .must_lock = 1 },
+        { .name = "station +7.8125", .snr_db = 20.0f, .tune_hz = 7.8125f, .station_only = 1, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "tune +4",      .snr_db = 20.0f, .tune_hz = 4.0f,  .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "tune +15",     .snr_db = 20.0f, .tune_hz = 15.0f, .max_cer = 100.0f, .must_lock = 0 },
     };
     static const mfsk_stream_case_t cases16[] =
     {
@@ -2318,6 +2330,30 @@ static int mfsk_stream_member(const char* which)
         { .name = "clk -1 %",     .snr_db = 20.0f, .clk_pct = -1.0f, .max_cer = 35.0f, .must_lock = 1 },
         { .name = "clk +4 %",     .snr_db = 20.0f, .clk_pct = 4.0f,  .max_cer = 65.0f, .must_lock = 1 },
         { .name = "noise only",   .snr_db = 0.0f,  .no_signal = 1,   .max_cer = 100.0f, .must_lock = 0 },
+        // The first row is the reason this table has a tuning section at all. The bank is an exact
+        // one-symbol DFT, so it is only correct when every tone completes a whole number of cycles in its
+        // window: true at 1000 Hz and at every 15.625 Hz after it, false at 1001, where the endpoints stop
+        // cancelling, the concentration that the clock is read from flattens, and the receiver finds no
+        // clock on audio the reference modem copies character for character. MfskRx_Init now rounds its own
+        // aim onto that grid, and the row proves it: the same joint shift decodes exactly as well as clean.
+        //
+        // The station rows are then the real question - what an operator has to hit - because they move
+        // the transmitter and leave the bank where it is. Within about an eighth of a spacing the copy is
+        // bit-for-bit the clean figure; a quarter of a spacing costs a third of the characters on MFSK16;
+        // a whole spacing is the worst case of all, because the comb lands on itself shifted by one tone,
+        // every symbol is a plausible one, and the text is fluent nonsense rather than the garbage a
+        // mistuned analogue would produce.
+        { .name = "bank off grid", .snr_db = 20.0f, .tune_hz = 1.0f,  .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "station +1",   .snr_db = 20.0f, .tune_hz = 1.0f,  .station_only = 1, .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "station +2",   .snr_db = 20.0f, .tune_hz = 2.0f,  .station_only = 1, .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "station -2",   .snr_db = 20.0f, .tune_hz = -2.0f, .station_only = 1, .max_cer = 8.0f, .must_lock = 1 },
+        { .name = "station +4",   .snr_db = 20.0f, .tune_hz = 4.0f,  .station_only = 1, .max_cer = 40.0f, .must_lock = 1 },
+        { .name = "station -4",   .snr_db = 20.0f, .tune_hz = -4.0f, .station_only = 1, .max_cer = 60.0f, .must_lock = 1 },
+        { .name = "station +8",   .snr_db = 20.0f, .tune_hz = 8.0f,  .station_only = 1, .max_cer = 65.0f, .must_lock = 1 },
+        { .name = "station +15.625", .snr_db = 20.0f, .tune_hz = 15.625f, .station_only = 1, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "tune +8",      .snr_db = 20.0f, .tune_hz = 8.0f,  .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "tune -8",      .snr_db = 20.0f, .tune_hz = -8.0f, .max_cer = 100.0f, .must_lock = 0 },
+        { .name = "tune +30",     .snr_db = 20.0f, .tune_hz = 30.0f, .max_cer = 100.0f, .must_lock = 0 },
     };
     const mfsk_stream_case_t* cases = is8 ? cases8 : cases16;
     const size_t n_cases = is8 ? sizeof(cases8) / sizeof(cases8[0]) : sizeof(cases16) / sizeof(cases16[0]);
@@ -2329,8 +2365,8 @@ static int mfsk_stream_member(const char* which)
            "alphabet, the trellis run continuously with a %d step traceback. Text is %zu characters,\n"
            "sizeof(MfskRx) is %zu bytes, and the same five seeds and the same takes as the reference.\n\n",
            MFSK_TRACE_STEPS, len, sizeof(MfskRx));
-    printf("%-16s %6s %11s %8s %5s %8s %7s %7s %7s %s\n", "case", "CER %", "min-max", "err/len",
-           "skip", "symbols", "heard", "period", "ppm", "decoded text");
+    printf("%-16s %6s %11s %8s %5s %8s %7s %7s %7s %7s %s\n", "case", "CER %", "min-max", "err/len",
+           "skip", "symbols", "heard", "period", "ppm", "needle", "decoded text");
 
     for (size_t i = 0; i < n_cases; i++)
     {
@@ -2355,6 +2391,7 @@ static int mfsk_stream_member(const char* which)
         int locked_any = 1;
         char text[512] = "";
         unsigned sym_total = 0, heard = 0;
+        double needle = 0.0; int needle_n = 0;
         int period = 0, ppm = 0, skip0 = 0;
         for (int k = 0; k < nseeds; k++)
         {
@@ -2367,7 +2404,8 @@ static int mfsk_stream_member(const char* which)
             Bench_AddQsb(work, n, c->qsb_rate, c->qsb_depth);
 
             MfskRx rx;
-            MfskRx_Init(&rx, is8 ? &MfskRx_Mfsk8 : &MfskRx_Mfsk16, 12000.0f, 1000.0f + c->tune_hz);
+            MfskRx_Init(&rx, is8 ? &MfskRx_Mfsk8 : &MfskRx_Mfsk16, 12000.0f,
+                        1000.0f + (c->station_only ? 0.0f : c->tune_hz));
             MfskRx_Keyup(&rx);          // this take starts with the transmission, as the reference assumes
             char got[512];
             size_t at = 0;
@@ -2401,14 +2439,21 @@ static int mfsk_stream_member(const char* which)
             }
             sym_total += rx.symbols;
             heard += rx.heard;
+            if (rx.locked) { needle += MfskRx_TuneHz(&rx); needle_n++; }
             sum += cer;
             if (cer < best) best = cer;
             if (cer > worst) worst = cer;
         }
         const double mean = sum / (double)nseeds;
-        printf("%-16s %6.1f %5.1f-%5.1f %4.1f/%-3zu %5d %7.0f %5.1f%% %7d %7d %s\n", c->name, mean, best,
-               worst, mean * (double)len / 100.0, len, skip0, (double)sym_total / (double)nseeds,
-               sym_total ? 100.0 * (double)heard / (double)sym_total : 0.0, period, ppm, text);
+        // `needle' is what the receiver says the station is offset by, in hertz, and it is printed on every
+        // row for two different reasons: on the station rows it should read the truth that was put in, and
+        // on every other row it should read nothing, because a tuning aid that reports a confident error on
+        // a station that is dead centre is worse than no tuning aid at all.
+        printf("%-16s %6.1f %5.1f-%5.1f %4.1f/%-3zu %5d %7.0f %5.1f%% %7d %7d %6.1f%s %s\n", c->name, mean,
+               best, worst, mean * (double)len / 100.0, len, skip0, (double)sym_total / (double)nseeds,
+               sym_total ? 100.0 * (double)heard / (double)sym_total : 0.0, period, ppm,
+               needle_n ? needle / (double)needle_n : 0.0,
+               c->station_only ? "" : " ", text);
         if (c->must_lock && !locked_any)
         {
             printf("FAIL  %-16s the receiver never found a symbol clock\n", c->name);

@@ -255,6 +255,8 @@ typedef struct
     float32_t sumsq;                                          // audio energy, for the gate's SNR
     uint32_t  symbols, heard;                                 // decided, and with the tone over half of it
     float32_t conf;                                           // running mean of rho at the decisions
+    float32_t f_err;                                          // last leakage-asymmetry reading, Hz
+    uint32_t  f_reads;                                        // decisions it was read at
     uint8_t   tone_seen[MFSK_MAX_TONES / 8];                  // which tones have ever won
     int32_t   tones_distinct;
 } MfskRx;
@@ -311,6 +313,18 @@ static inline int MfskRx_RatePpm(const MfskRx* s)
 /* Aged share of decisions whose winning tone held more than half the energy. 1.0 is every symbol heard;
  * it is the number to watch for a lock that has quietly walked off the signal. */
 static inline float32_t MfskRx_Confidence(const MfskRx* s) { return s->conf; }
+
+/* Which way and how far the station sits from where the bank is aimed, Hz, measured from the leakage into
+ * the two tone filters either side of whatever tone just won. Reported, never corrected: the bank is rounded
+ * onto the receiver's own grid at init and must stay there, and the thing this number is for is the dial,
+ * which has no grid to be on. Positive means the station is above the bank, which means the operator (or a
+ * snap loop) has to move the receiver's frequency up by about that much for the comb to centre itself.
+ *
+ * The estimate is free at the decision instants, because a window exactly one symbol long is orthogonal to
+ * every other tone of the comb - spacing equals symbol rate, the mode's own arithmetic - so a station that
+ * sits dead centre leaks into neither neighbour, and a station a fraction of a spacing off leaks unequally.
+ * It is only trustworthy once the clock is locked, since a mistimed window leaks for that reason instead. */
+float32_t MfskRx_TuneHz(const MfskRx* s);
 
 /* Every tone in the bank has won at least once since init. MFSK16 gets there in a dozen characters;
  * MFSK8's bank is 32 wide, so it wants a couple of hundred symbols, which makes this a report and not a
