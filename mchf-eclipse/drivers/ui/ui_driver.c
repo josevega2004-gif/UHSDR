@@ -604,6 +604,7 @@ static volatile uint8_t navtex_dirty;
 static volatile uint32_t navtex_total;         // characters received, for the status line
 static volatile uint8_t navtex_locked;
 static volatile float navtex_confidence;
+static volatile float navtex_tune;              // MFSK: how far the station sits from where the bank is aimed
 static volatile uint32_t navtex_chars;
 
 void UiDriver_NavtexPutChar(char ch)
@@ -629,6 +630,7 @@ void UiDriver_NavtexPutChar(char ch)
 
 void UiDriver_NavtexClear(void)
 {
+    navtex_tune = 0.0f;
     navtex_count = 0;
     navtex_total = 0;
     navtex_dirty = 0;
@@ -654,7 +656,16 @@ void UiDriver_NavtexStatus(uint8_t locked, float confidence, uint32_t chars)
     navtex_chars = chars;
 }
 
+/* The tuning number is set by whichever receiver can estimate one, and read by the page header whether or
+ * not it has been: NAVX never calls this, so its line carries no frequency, and the drawer does not need to
+ * know which mode is which to get that right. */
+void UiDriver_NavtexTune(float hz)
+{
+    navtex_tune = hz;
+}
+
 uint8_t UiDriver_NavtexLocked(void) { return navtex_locked; }
+float UiDriver_NavtexTuneHz(void) { return navtex_tune; }
 float UiDriver_NavtexConfidence(void) { return navtex_confidence; }
 uint32_t UiDriver_NavtexChars(void) { return navtex_chars; }
 #endif

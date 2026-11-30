@@ -236,8 +236,10 @@ uint16_t UiDriver_NavtexTake(char* out, uint16_t max);   // drawer: copy and cle
 // the display's to reach - and because the status line is the one thing that tells an operator whether
 // silence means nobody is transmitting or the clock has not been found.
 void UiDriver_NavtexStatus(uint8_t locked, float confidence, uint32_t chars);
+void UiDriver_NavtexTune(float hz);
 uint8_t UiDriver_NavtexLocked(void);
 float UiDriver_NavtexConfidence(void);
+float UiDriver_NavtexTuneHz(void);
 uint32_t UiDriver_NavtexChars(void);
 #endif
 

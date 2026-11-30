@@ -1244,10 +1244,24 @@ static void UiSpectrum_DrawNavtexText(void)
     // longer message that scrolled away leaves its tail behind as a ghost.
     page[shown] = '\0';
 
-    snprintf(line, sizeof(line), "NAVX %s c%lu%s",
+    // the header names the mode rather than saying NAVX, because the page serves MFS1 and MFS8 as well and
+    // the operator choosing between three text modes on a small screen needs to know which one is speaking
+    snprintf(line, sizeof(line), "%s %s c%lu%s",
+             digimodes[ts.digital_mode],
              UiDriver_NavtexLocked() ? "lock" : "find",
              (unsigned long) UiDriver_NavtexChars(),
              UiDriver_NavtexLocked() ? "" : ".");
+#ifdef USE_MFSK_PROCESSOR
+    // the needle, not a dial: MFSK's tone bank is 234 Hz wide and must stay where it is aimed, so what the
+    // receiver can offer is the direction and size of the last couple of hertz.  A station 8 Hz off reads
+    // less than it is, which is why this says which way to go rather than how far - see the README on the
+    // leakage estimator and the grid the bank is pinned to.
+    if (is_demod_mfsk() && UiDriver_NavtexLocked())
+    {
+        snprintf(line + strlen(line), sizeof(line) - strlen(line), " %+dHz",
+                 (int) UiDriver_NavtexTuneHz());
+    }
+#endif
     if (!UiDriver_NavtexLocked())
     {
         snprintf(line + strlen(line), sizeof(line) - strlen(line), " %.2f",

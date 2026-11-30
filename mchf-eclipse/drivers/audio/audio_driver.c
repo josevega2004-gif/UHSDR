@@ -1431,6 +1431,7 @@ static void AudioDriver_RxProcessor_Mfsk(float32_t * const src, int16_t blockSiz
     UiDriver_NavtexStatus((uint8_t) MfskRx_Locked(&mfsk_rx),
                           MfskRx_Confidence(&mfsk_rx),
                           (uint32_t) mfsk_rx.characters);
+    UiDriver_NavtexTune(MfskRx_TuneHz(&mfsk_rx));
 }
 #endif
 
