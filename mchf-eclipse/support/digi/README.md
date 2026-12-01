@@ -2429,53 +2429,48 @@ always-on: it costs a clock read per call, not per sample, but the RAM has nowhe
 All four measurement images are built and left in the root, so a session does not need a laptop between
 steps: `fw-mchf-convmeasure.bin` is the one to start on, `fw-mchf-convofftest.bin` is the control for
 step 6, and `fw-mchf-convmeasure128.bin` / `fw-mchf-convmeasurelinear.bin` are the two answers to a bad
-`G` reading - half the block delay, and no cepstrum at all.
+`G` reading - half the block delay, and no cepstrum at all. Built with the commands above, at geometry
+256 unless the name says otherwise. Each has a `.dfu`, `.elf` and `.map` beside it; the `.elf` is for reading the same fields from
+a debugger, where they are plain globals rather than a rotating line.
 
-Two more sit beside them for a different question, and unlike the `*fast` images these say what they are:
-`fw-mchf-convmeasureO2.bin` and `fw-mchf-convmeasureO3.bin` are the same configuration with the same
-geometry and the same counters, differing only in the optimization level the firmware objects get. The
-tree has always built the firmware at `-O2` (`Makefile:159,175,191`) and nothing here had ever tried
-`-O3`, so the choice was inherited rather than made. Built with `arm-none-eabi-gcc` 14.2.1, the same
-compiler as the four above - which reproduces them closely, `-O2` here is 422,913 bytes of text against
-the 422,873 in the table, forty bytes of source drift since that was linked.
+### `-O3`, measured and not adopted
 
-What `-O3` costs is entirely flash:
+The firmware has been built at `-O2` since the beginning (`Makefile:159,175,191`) and `-O3` had never been tried, so both arms
+were linked with the same measurement configuration, the same geometry and the same toolchain
+(arm-none-eabi-gcc 14.2.1), to find out what it would buy. It is not adopted, and the reason is in the
+instruction streams rather than in the size report.
 
-| | text | `.data` | `.bss` | stack margin at link |
-|---|---|---|---|---|
-| `-O2` | 422,913 | 2,300 | 149,524 | as the table above |
-| `-O3` | 503,137 | 2,296 | 149,508 | 16 bytes of `.bss` better, nothing else different |
+What `-O3` costs: text 422,913 to 503,137, so 80,224 bytes, nineteen per cent. `.bss` moves sixteen bytes
+in its favour, which leaves the stack margin the filter lives against unchanged, and on the tight
+`BUILDFOR=F4-512KB` target the whole firmware would go from 88,939 bytes free to 11,095.
 
-Eighty thousand and two hundred and twenty-four bytes more code, nineteen per cent, for a build whose RAM
-does not move. On the stock 1 MB link that leaves 477,607 bytes of flash instead of 557,827; on the
-512 KB `BUILDFOR=F4-512KB` image, which is the tight one, the whole firmware (not just this measurement
-build) goes from 88,939 bytes free to 11,095.
+What it buys, per function, read off the two images:
 
-Whether it is worth anything is the question these two images exist to answer, and it is not answerable
-on a host. `-flto` is already in `COMPILEFLAGS`, so cross-translation-unit inlining is happening at
-today's level regardless, and an M4 at 168 MHz fetches through the ART accelerator: nineteen per cent
-more instruction bytes is nineteen per cent more that can miss a 512-byte cache and pay flash wait
-states. `-O3` could therefore be slower on this part, which is exactly why the decision has to be read
-off the chip rather than argued from flags.
+| function | `-O2` to `-O3` |
+|---|---|
+| `arm_radix8_butterfly_f32` | **393 instructions, no line differs.** Same registers, same order, same loop - CMSIS hand-schedules the radix-8 butterfly and the compiler leaves it alone |
+| `arm_fir_f32` | inner loop identical: 160 instructions, 72 `vfma`, 2.22 per fp-op either way |
+| `arm_fir_interpolate_f32` | unrolled to four MACs a pass: 4.25 instructions per MAC against 6, a real win, for 1,012 more bytes |
+| `arm_fir_decimate_f32` | loop 155 to 164 instructions, 17.2 to 18.2 per fp-op - slightly worse |
+| `arm_cfft_f32.constprop.0` | 1,838 bytes to 108: the staged dispatcher inlined into its callers, which is where much of the growth went, and is code layout rather than arithmetic |
 
-On the same radio, same filter path, same volume, flash one then the other and read the same three
-fields from `conv_meas_*` (CYCCNT, so divide by `SystemCoreClock/1000000` for microseconds):
+The transform is the convolution's centre of mass - eight partitions, a 4096-point transform's worth of
+butterflies per block - and its instruction stream is byte-identical at both levels. So the dominant cost
+cannot move, the FIR stages shift by a few per cent in each direction, and what is left over is eighty
+kilobytes of text on a core that fetches through the ART accelerator, where more instruction bytes is more
+chance of missing a 512-byte cache and paying flash wait states. A flag that cannot touch the arithmetic
+where the time is spent, and can only make the fetch worse, is not worth eleven kilobytes of headroom on
+the small build.
 
-- `conv_meas_block_cyc_total / conv_meas_block_count` - the mean cost of one block of filtering
-- `conv_meas_block_cyc_max` - the worst block, which is the one that drops audio
-- `conv_meas_isrin_cyc_max` - the interrupt path, where the budget is actually tight
+`-Ofast` was never in the comparison, on purpose: it implies `-ffast-math`, and the minimum phase
+construction reasons explicitly about NaN propagating through the masks, which finite-math assumptions
+let the compiler assume away.
 
-`L nn%` on the debug overlay shows the same duty the README's figures were quoted from. A `conv_meas_gap_cyc_max`
-that grows on the `-O3` image while the mean falls is the ART story showing up, and it is the outcome
-worth knowing about. If `-O3` wins, the 11,095-byte figure for the small build belongs in the table above,
-because that build has to stay possible. If it loses, that is also a measurement, and it retires the
-question.
-
-`-Ofast` is not in the pair on purpose: it implies `-ffast-math`, and the minimum phase construction
-reasons explicitly about NaN propagating through the masks, which finite-math assumptions let the
-compiler assume away. Built with the commands above, at geometry
-256 unless the name says otherwise. Each has a `.dfu`, `.elf` and `.map` beside it; the `.elf` is for
-reading the same fields from a debugger, where they are plain globals rather than a rotating line.
+The lever that is still untried is the one the `*fast` images in this directory are:
+`-DCONVOLUTION_RAW_ORDER` leaves the mask and the worker's forward transform in the raw order CMSIS
+produces and indexes both with a permutation table decoded from `armBitRevIndexTable{64,128,256}`, so
+the separate bit-reversal pass disappears from the hot path. It costs 380 bytes, it is written, it has
+never been turned on by default, and unlike `-O3` it removes work instead of rearranging it.
 
 **The images land in the repository root, not in `build/`.** `fw-mchf.elf`/`.bin`/`.dfu`/`.map` are what
 the last link wrote; `build/fw-f4/` holds images from whatever release build was last run there and is
