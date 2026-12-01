@@ -2429,7 +2429,51 @@ always-on: it costs a clock read per call, not per sample, but the RAM has nowhe
 All four measurement images are built and left in the root, so a session does not need a laptop between
 steps: `fw-mchf-convmeasure.bin` is the one to start on, `fw-mchf-convofftest.bin` is the control for
 step 6, and `fw-mchf-convmeasure128.bin` / `fw-mchf-convmeasurelinear.bin` are the two answers to a bad
-`G` reading - half the block delay, and no cepstrum at all. Built with the commands above, at geometry
+`G` reading - half the block delay, and no cepstrum at all.
+
+Two more sit beside them for a different question, and unlike the `*fast` images these say what they are:
+`fw-mchf-convmeasureO2.bin` and `fw-mchf-convmeasureO3.bin` are the same configuration with the same
+geometry and the same counters, differing only in the optimization level the firmware objects get. The
+tree has always built the firmware at `-O2` (`Makefile:159,175,191`) and nothing here had ever tried
+`-O3`, so the choice was inherited rather than made. Built with `arm-none-eabi-gcc` 14.2.1, the same
+compiler as the four above - which reproduces them closely, `-O2` here is 422,913 bytes of text against
+the 422,873 in the table, forty bytes of source drift since that was linked.
+
+What `-O3` costs is entirely flash:
+
+| | text | `.data` | `.bss` | stack margin at link |
+|---|---|---|---|---|
+| `-O2` | 422,913 | 2,300 | 149,524 | as the table above |
+| `-O3` | 503,137 | 2,296 | 149,508 | 16 bytes of `.bss` better, nothing else different |
+
+Eighty thousand and two hundred and twenty-four bytes more code, nineteen per cent, for a build whose RAM
+does not move. On the stock 1 MB link that leaves 477,607 bytes of flash instead of 557,827; on the
+512 KB `BUILDFOR=F4-512KB` image, which is the tight one, the whole firmware (not just this measurement
+build) goes from 88,939 bytes free to 11,095.
+
+Whether it is worth anything is the question these two images exist to answer, and it is not answerable
+on a host. `-flto` is already in `COMPILEFLAGS`, so cross-translation-unit inlining is happening at
+today's level regardless, and an M4 at 168 MHz fetches through the ART accelerator: nineteen per cent
+more instruction bytes is nineteen per cent more that can miss a 512-byte cache and pay flash wait
+states. `-O3` could therefore be slower on this part, which is exactly why the decision has to be read
+off the chip rather than argued from flags.
+
+On the same radio, same filter path, same volume, flash one then the other and read the same three
+fields from `conv_meas_*` (CYCCNT, so divide by `SystemCoreClock/1000000` for microseconds):
+
+- `conv_meas_block_cyc_total / conv_meas_block_count` - the mean cost of one block of filtering
+- `conv_meas_block_cyc_max` - the worst block, which is the one that drops audio
+- `conv_meas_isrin_cyc_max` - the interrupt path, where the budget is actually tight
+
+`L nn%` on the debug overlay shows the same duty the README's figures were quoted from. A `conv_meas_gap_cyc_max`
+that grows on the `-O3` image while the mean falls is the ART story showing up, and it is the outcome
+worth knowing about. If `-O3` wins, the 11,095-byte figure for the small build belongs in the table above,
+because that build has to stay possible. If it loses, that is also a measurement, and it retires the
+question.
+
+`-Ofast` is not in the pair on purpose: it implies `-ffast-math`, and the minimum phase construction
+reasons explicitly about NaN propagating through the masks, which finite-math assumptions let the
+compiler assume away. Built with the commands above, at geometry
 256 unless the name says otherwise. Each has a `.dfu`, `.elf` and `.map` beside it; the `.elf` is for
 reading the same fields from a debugger, where they are plain globals rather than a rotating line.
 
