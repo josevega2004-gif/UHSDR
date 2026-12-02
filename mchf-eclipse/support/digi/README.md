@@ -2412,16 +2412,24 @@ make clean && make -j4 all \
   CONFIGFLAGS='-DUI_BRD_MCHF -DRF_BRD_MCHF -DUSE_CONVOLUTION -DCONVOLUTION_OFF_FOR_TEST -DCONVOLUTION_MEASURE -DCONVOLUTION_LEVEL_STATS'
 ```
 
-What those two commands produce, and what they cost in the image itself:
+What those two commands produce, and what they cost in the image itself.  All six rows were rebuilt at
+`4e20b329` with the commands in this section, and the named images below are those builds:
 
 | build | text | `.bss` | stack headroom at link time |
 |---|---|---|---|
-| measurement, geometry 256 | 422,873 | 149,524 | 40,748 |
-| same with `CONVOLUTION_OFF_FOR_TEST` | 378,265 | 141,212 | 49,056 |
-| same with `-DFFT_CONVOLUTION_SIZE=128` | 381,937 | 125,972 | 64,300 |
-| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,401 | 149,524 | 40,748 |
-| convolution, no measurement | 421,017 | 149,436 | 40,836 |
-| as it ships, option off | 376,697 | 93,964 | 96,304 |
+| measurement, geometry 256 | 422,913 | 149,524 | 40,744 |
+| same with `CONVOLUTION_OFF_FOR_TEST` | 378,361 | 141,212 | 49,056 |
+| same with `-DFFT_CONVOLUTION_SIZE=128` | 382,097 | 125,972 | 64,296 |
+| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,561 | 149,524 | 40,744 |
+| convolution, no measurement | 421,177 | 149,436 | 40,832 |
+| as it ships, option off | 376,793 | 93,964 | 96,304 |
+
+Headroom is the linker's own arithmetic, not a guess: `ram` is `0x20000100` for `128k-256` and `ram1` is
+`0x10000000` for `64k`, so the two regions give 196,352 bytes, of which `data + .bss` and 3,784 bytes of
+stack reservation are not available to anything else. The two rows that did not move - `CONVOLUTION_OFF_FOR_TEST`
+at 49,056 and the shipping build at 96,304 - are the check that this is the same arithmetic the table has
+always used. The convolution rows sit 4 bytes lower than they did in November because the initialised data
+section is 4 bytes smaller now, not because the filter changed.
 
 The instrumentation is 1,736 bytes of text and 88 of `.bss`, which is why it is a build rather than
 always-on: it costs a clock read per call, not per sample, but the RAM has nowhere to come from.
@@ -2429,9 +2437,26 @@ always-on: it costs a clock read per call, not per sample, but the RAM has nowhe
 All four measurement images are built and left in the root, so a session does not need a laptop between
 steps: `fw-mchf-convmeasure.bin` is the one to start on, `fw-mchf-convofftest.bin` is the control for
 step 6, and `fw-mchf-convmeasure128.bin` / `fw-mchf-convmeasurelinear.bin` are the two answers to a bad
-`G` reading - half the block delay, and no cepstrum at all. Built with the commands above, at geometry
+`G` reading - half the block delay, and no cepstrum at all. `fw-mchf-convship.bin` is the shipping
+candidate, the filter with no instrumentation, and `fw-mchf-stock.bin` is the option off entirely, which is
+what step 1 of the session wants as its baseline. Built with the commands above, at geometry
 256 unless the name says otherwise. Each has a `.dfu`, `.elf` and `.map` beside it; the `.elf` is for reading the same fields from
 a debugger, where they are plain globals rather than a rotating line.
+
+Which phase an image is can be read off its own map instead of trusting its name: the 4096-point
+transform is linked only by a build whose design path actually converts to minimum phase, because the
+cepstrum needs four times the response and 1024 taps at geometry 256 is what gives that.
+`fw-mchf-convmeasure.map` and `fw-mchf-convship.map` contain `arm_cfft_sR_f32_len4096`;
+`fw-mchf-convmeasurelinear.map` and `fw-mchf-stock.map` contain neither. `fw-mchf-convofftest.map` does not
+contain it either, which is worth knowing before the control is used as a like-for-like comparison: that
+build compiles the feature in and then makes `CONVOLUTION_USED_FOR()` false for every mode, so neither the
+mask design nor the block routing is reachable, and the linker drops the cepstrum with them. Its `.bss` is
+8,312 bytes smaller than `convmeasure` for the same reason or one like it - the link is with `-flto`, the
+map reports the survivors as `ltrans*.o` rather than as the objects they came from, and nothing in these
+files establishes which buffers those 8,312 bytes are. Treat the control as a different amount of RAM, not
+as the shipping image with a different route, and say so when quoting it. `fw-mchf-convmeasure128.map` has
+`len2048` instead, which is the same fact seen from the other direction: 512 taps at geometry 128 needs
+four times 512.
 
 ### `-O3`, measured and not adopted
 
