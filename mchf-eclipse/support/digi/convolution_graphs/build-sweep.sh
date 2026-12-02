@@ -1,5 +1,5 @@
 #!/bin/sh
-# usage: build-sweep.sh <tree>/mchf-eclipse <out.csv> [--chain|--chain-levels|--chain-blocker] [extra -D flags]
+# usage: build-sweep.sh <tree>/mchf-eclipse <out.csv> [--chain|--chain-levels|--chain-blocker|--group-delay] [extra -D flags]
 # Same build as build.sh, for path_sweep.c: the shipped convolution module in as text, the host
 # transform, and FilterPathInfo[] cut out of audio_filter.c.  --chain also runs the paths through
 # the pre-AGC IIR, the firmware WDSP AGC and the post-AGC anti-alias IIR; --chain-levels sweeps
@@ -8,7 +8,7 @@
 set -e
 M=$1; OUT=$2; shift 2
 MODE=
-case "$1" in --chain|--chain-levels|--chain-blocker) MODE=$1; shift ;; esac
+case "$1" in --chain|--chain-levels|--chain-blocker|--group-delay|--delay-curve) MODE=$1; shift ;; esac
 D=$M/support/digi; O=$(mktemp -d)
 cc_base() {
     cc -O2 -std=gnu11 -w -DUSE_RTTY_PROCESSOR -DHOST_BENCH -DUSE_CONVOLUTION -D__IO=volatile \

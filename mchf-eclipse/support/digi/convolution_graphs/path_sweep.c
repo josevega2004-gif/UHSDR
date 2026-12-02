@@ -249,9 +249,11 @@ static void metrics(resp_fn fn, const FilterPathDescriptor* p, double rate, doub
 // running a settling transient once per frequency.  Only the magnitude is returned: this direct
 // walk has the right magnitude but not the CMSIS lattice's phase, so anything that needs phase (the
 // AGC two-tone below) runs the state recursion on the samples instead.
-static double iir_mag(const arm_iir_lattice_instance_f32* S, double f, double rate)
+// The lattice's complex response at z = e^{jw}, so the group delay can be read off the phase.
+// This is the causal evaluation: F and G are built with z^-1, and H = Y/F.
+static cd_t iir_cresp(const arm_iir_lattice_instance_f32* S, double f, double rate)
 {
-    if (S == NULL || S->numStages == 0) return 1.0;
+    if (S == NULL || S->numStages == 0) return (cd_t) { 1.0, 0.0 };
     const int N = S->numStages;
     const double w = 2.0 * M_PI * f / rate;
     const cd_t q = { cos(w), -sin(w) };          // z^-1 at z = e^{jw}
@@ -270,8 +272,15 @@ static double iir_mag(const arm_iir_lattice_instance_f32* S, double f, double ra
         Y.re += v * G.re;
         Y.im += v * G.im;
     }
-    return cabs_cd(cdiv(Y, F));
+    return cdiv(Y, F);
 }
+
+static double iir_mag(const arm_iir_lattice_instance_f32* S, double f, double rate)
+{
+    if (S == NULL || S->numStages == 0) return 1.0;
+    return cabs_cd(iir_cresp(S, f, rate));
+}
+
 
 // The real CMSIS lattice recursion, sample by sample.  The AGC two-tone uses this so the prefilter's
 // phase and state are the radio's, not the magnitude-only approximation above.  The widest pre-filter
@@ -680,8 +689,126 @@ static int chain_main(void)
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Group delay across the audio band, stage by stage, in milliseconds.
+//
+// tau(f) = -(1/2pi) d(arg H)/df measured in samples, which is the delay of a narrow band of
+// frequencies centred on f: what an envelope at f waits for.  Two samples of the response either side
+// of f, phase differenced and unwrapped, is enough because every stage here is smooth on that scale.
+//
+// The sign differs by convention.  conv_cresp() and iir_cresp() evaluate the causal sum with e^{-jwk},
+// so their phase falls with frequency and tau carries a minus.  stock_cresp() builds the baseband
+// response as sum u[k] e^{+jwk}, which is the conjugate evaluation, so its phase rises and tau carries
+// a plus.  Getting this backwards is not subtle: the stock pair would come out at -8.25 ms rather than
+// +8.25 ms, and the check is that column, which is a symmetric FIR and so must read flat at
+// (numTaps-1)/2 samples at whatever rate it runs.
+//
+// Flatness is the question the operator asked (does the filter smear the band) and the level is the
+// question the radio asks (does the total delay bother a listener), so both are printed: the stage
+// columns are the shape, tau_block and tau_interp are constants of the chain, and tau_total is their
+// sum.
+static const FilterPathDescriptor* gd_path;
+static double gd_rate;
+
+static cd_t gd_conv(double f) { (void) gd_rate; return conv_cresp(f, gd_rate); }
+static cd_t gd_stock(double f) { (void) gd_rate; return stock_cresp(gd_path, f, gd_rate, 1); }
+static cd_t gd_pre(double f) { return iir_cresp(gd_path->pre_instance, f, gd_rate); }
+static cd_t gd_aa(double f) { return iir_cresp(gd_path->iir_instance, f, 48000.0); }
+
+typedef cd_t (*gd_fn)(double f);
+
+// Returns milliseconds, or -1e9 when the stage is not there or is so deeply nullled that its phase
+// means nothing.  `sign` is +1 for the e^{+jwk} convention and -1 for the causal one.
+static double gd_ms(gd_fn fn, double f, int sign)
+{
+    const double h = 0.5;
+    const cd_t a = fn(f - h), b = fn(f + h);
+    if (cabs_cd(a) < 1e-5 || cabs_cd(b) < 1e-5) return -1e9;
+    double dp = atan2(b.im, b.re) - atan2(a.im, a.re);
+    while (dp > M_PI) dp -= 2.0 * M_PI;
+    while (dp < -M_PI) dp += 2.0 * M_PI;
+    const double dw = 2.0 * M_PI * (2.0 * h) / gd_rate;      // rad/sample between the two probes
+    const double samples = sign * dp / dw;
+    return samples * 1000.0 / gd_rate;
+}
+
+static int group_delay_main(void)
+{
+    printf("id,name,rate,phase,f,tau_fir_ms,tau_pre_ms,tau_aa_ms,tau_block_ms,tau_interp_ms,"
+           "tau_total_ms,mag_fir_db\n");
+    for (int id = 1; id < AUDIO_FILTER_PATH_NUM; id++)
+    {
+        const FilterPathDescriptor* p = &FilterPathInfo[id];
+        if (!is_ssb_cw_path(p)) continue;
+        const path_band_t b = path_band(p);
+        setup(p, 1, (float32_t) b.rate);
+        gd_path = p; gd_rate = b.rate;
+
+        // One block at the rate the blocks carry is what the partitioned filter makes the audio wait,
+        // on top of the delay its own taps measure.  The stock pair has no such term: its taps are
+        // applied directly and their whole delay is in tau_fir.
+        const double block_ms = (FFT_CONVOLUTION_SIZE / 2.0) * 1000.0 / b.rate;
+        // The interpolator is a polyphase split of a prototype of L*phaseLength taps, L being the
+        // decimation rate the path was running at, so its delay measured in input samples is half the
+        // prototype.  It is a real symmetric FIR, so it is flat and cannot smear the band; it is here
+        // because the absolute number is what an operator hears.
+        double interp_ms = 0.0;
+        if (p->interpolate != NULL && p->interpolate->phaseLength > 0)
+        {
+            const double taps = (double) p->interpolate->phaseLength * p->sample_rate_dec;
+            interp_ms = (taps - 1.0) / 2.0 * 1000.0 / b.rate;
+        }
+
+        const double lo = b.lo < 50.0 ? 50.0 : b.lo;
+        const double hi = b.hi > 2700.0 ? 2700.0 : b.hi;
+        for (double f = lo; f <= hi + 0.001; f += 10.0)
+        {
+            const cd_t hc = conv_cresp(f, b.rate), hs = stock_cresp(p, f, b.rate, 1);
+            const double tc = gd_ms(gd_conv, f, -1), ts = gd_ms(gd_stock, f, +1);
+            const double tp = gd_ms(gd_pre, f, -1), ta = gd_ms(gd_aa, f, -1);
+            const double usec = tc > -1e8 ? tc : 0.0, uses = ts > -1e8 ? ts : 0.0;
+            const double usep = tp > -1e8 ? tp : 0.0, usea = ta > -1e8 ? ta : 0.0;
+            printf("%d,%s,%.0f,conv,%.1f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f\n",
+                   id, p->name, b.rate, f, usec, usep, usea, block_ms, interp_ms,
+                   usec + usep + usea + block_ms + interp_ms, db(cabs_cd(hc)));
+            printf("%d,%s,%.0f,stock,%.1f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f\n",
+                   id, p->name, b.rate, f, uses, usep, usea, 0.0, interp_ms,
+                   uses + usep + usea + interp_ms, db(cabs_cd(hs)));
+        }
+    }
+    return 0;
+}
+
+// The delay curve of one path, with the phase of the taps the firmware just designed, so that an
+// equaliser can be fitted to the radio's own filter rather than to a reimplementation of its cepstrum.
+// Columns: f, |H| in dB, unwrapped phase in radians, and the delay in ms that path_sweep.c measures.
+static int delay_curve_main(int argc, char** argv)
+{
+    const int want = argc > 2 ? atoi(argv[2]) : 46;
+    const FilterPathDescriptor* p = &FilterPathInfo[want];
+    const path_band_t b = path_band(p);
+    setup(p, 1, (float32_t) b.rate);
+    gd_path = p; gd_rate = b.rate;
+    printf("id,name,rate,f,mag_db,phase,tau_conv_ms,tau_stock_ms\n");
+    double prev = 0.0;
+    for (double f = 20.0; f <= 5000.0; f += 1.0)
+    {
+        const cd_t h = conv_cresp(f, b.rate);
+        double ph = atan2(h.im, h.re);
+        while (ph - prev > M_PI) ph -= 2.0 * M_PI;
+        while (prev - ph > M_PI) ph += 2.0 * M_PI;
+        prev = ph;
+        const double tc = gd_ms(gd_conv, f, -1), ts = gd_ms(gd_stock, f, +1);
+        printf("%d,%s,%.0f,%.1f,%.2f,%.6f,%.4f,%.4f\n", want, p->name, b.rate, f, db(cabs_cd(h)),
+               ph, tc > -1e8 ? tc : 0.0, ts > -1e8 ? ts : 0.0);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--group-delay") == 0) return group_delay_main();
+    if (argc > 1 && strcmp(argv[1], "--delay-curve") == 0) return delay_curve_main(argc, argv);
     if (argc > 1 && strcmp(argv[1], "--chain-blocker") == 0) return chain_blocker_main();
     if (argc > 1 && strcmp(argv[1], "--chain-levels") == 0) return chain_levels_main();
     if (argc > 1 && strcmp(argv[1], "--chain") == 0) return chain_main();

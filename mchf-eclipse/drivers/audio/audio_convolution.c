@@ -853,7 +853,13 @@ void AudioDriver_CalcConvolutionFilterCoeffs (int N, float32_t f_low, float32_t 
 // is treated as flat, which is what bounds it: the linear phase taps reach -111 dB, and at -110 dB
 // the converted ones measure the same.  Lower buys nothing and costs delay, because the conversion
 // has less room to be exact in: its transform is four times the response, in float32.
+//
+// Overridable because it is the dial that trades that delay against the stop band, and the trade is
+// only visible from the bench: -DCONVOLUTION_MINPHASE_FLOOR=1e-5f measures the distortion, the skirt
+// and the image rejection together.  See support/digi/convolution_graphs/README.md.
+#ifndef CONVOLUTION_MINPHASE_FLOOR
 #define CONVOLUTION_MINPHASE_FLOOR   3.0e-6f
+#endif
 
 // Turn the taps in cbs.impulse into the minimum phase taps with the same magnitude response.
 //
