@@ -2428,8 +2428,17 @@ Headroom is the linker's own arithmetic, not a guess: `ram` is `0x20000100` for 
 `0x10000000` for `64k`, so the two regions give 196,352 bytes, of which `data + .bss` and 3,784 bytes of
 stack reservation are not available to anything else. The two rows that did not move - `CONVOLUTION_OFF_FOR_TEST`
 at 49,056 and the shipping build at 96,304 - are the check that this is the same arithmetic the table has
-always used. The convolution rows sit 4 bytes lower than they did in November because the initialised data
-section is 4 bytes smaller now, not because the filter changed.
+always used. The `.bss` column is identical to the November table in all six rows, which is the number this
+decision actually rests on: minimum phase and linear phase cost the same RAM, so what separates them is
+delay and the cepstrum's transform time, not memory.
+
+Every row gained text, between 40 and 160 bytes, including the build that does not use the filter at all,
+which is what the intervening digi commits predict and is the reason the numbers were re-measured rather
+than carried over. The four rows whose design path is reachable sit 4 bytes lower in headroom than they did
+in November and the two that do not reach it are unchanged, so 4 bytes of initialising data moved inside
+the design path. Which four bytes, this note does not know: the link is with `-flto` and the map will not
+say. It is written down rather than smoothed over because a table that quietly disagrees with itself by a
+few bytes is exactly how the 96,408 figure survived in this file for weeks.
 
 The instrumentation is 1,736 bytes of text and 88 of `.bss`, which is why it is a build rather than
 always-on: it costs a clock read per call, not per sample, but the RAM has nowhere to come from.
