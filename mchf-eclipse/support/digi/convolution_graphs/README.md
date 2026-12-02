@@ -86,6 +86,77 @@ moves the other way.  `check-chain-blocker.sh`, also `make -C ../digi chain-bloc
 table and pins the 62 x 31 grid, each path's mirror frequency, a 0.05 dB ceiling on the 12 kHz loss, at
 least 2 dB of loss on every wide row, and row 55's 9.1 dB peak (9.0-9.2 dB).
 
+`--group-delay` prints one row per path, per filter and per audio frequency: each stage's group delay
+in ms (the FIR taps, the pre-AGC IIR, the post-AGC anti-alias IIR) and the two constants of the chain,
+the block buffering and the interpolator. `--delay-curve` prints one path's magnitude, unwrapped phase
+and delay on a 1 Hz grid, which is what an equaliser has to be fitted against rather than against a
+reimplementation of the cepstrum - a numpy replica of that conversion disagrees with the radio by a
+factor of four.
+
+The delay is read as the derivative of phase between two probes 1 Hz apart, and the sign depends on the
+convention each response uses: `conv_cresp()` and `iir_cresp()` evaluate the causal sum with e^{-jwk} so
+their delay carries a minus, and `stock_cresp()` builds the baseband response as sum u[k] e^{+jwk} so its
+delay carries a plus. Getting that backwards is not subtle and the pair is the check: it is a symmetric
+FIR, so it must read flat at half its length, and it measures 8.250 ms - 99 samples of 199 taps at 12 kHz -
+on all 63 paths. Linear phase reads 42.62 ms flat, which is (1024-1)/2, and 42.62 plus the 10.7 ms of one
+block at 12 kHz reproduces the 52.6 ms the tone-through-the-radio test in `../README.md` measured.
+
+On the 2.7 kHz path at 12 kHz the convolution filter's taps are 0.66 ms at band centre, 1.79 ms
+peak-to-peak over 300-2400 Hz, and 22 ms at 50 Hz, which is the filter's own low cut rather than anything
+in the band. The 500 Hz CW path is 7.2 ms at the centre, 16.6 ms across its whole 300 Hz band, 7.2 ms if
+the outer tenth at each edge is left out. The pair is flat everywhere, so the convolution filter adds
+distortion where the radio had none; that is what it pays for the steeper skirt and the -110 dB image floor.
+
+The distortion is a tax on steepness, not on filter length:
+
+| taps | skirt | SSB swing | CW swing | SSB latency | ops/sample |
+|---|---|---|---|---|---|
+| 256 | 145 Hz | 1.31 ms | 1.40 ms | 4.1 ms | 292 |
+| 512 | 72.5 Hz | 1.59 ms | 4.26 ms | 6.8 ms | 324 |
+| 1024 | 36.5 Hz | 1.79 ms | 7.19 ms | 12.2 ms | 356 |
+
+`CONVOLUTION_MINPHASE_FLOOR` is overridable so the bench can reach it, and it is a weak lever: swept from
+-130 dB to -80 dB the SSB swing goes 1.86 ms to 1.21 ms while 50 dB of image rejection disappears. The
+shipped -110 dB is nearly right.
+
+Fitting second-order all-pass sections against the firmware's own delay curve flattens it only gradually,
+and the sections have to be constrained to stable poles: with `a1` and `a2` free, the optimiser parks poles
+outside the unit circle, whose group delay is negative, and reports impossible numbers. The committed
+correct table, over 300-2400 Hz of the 2.7 kHz path, is
+
+| sections | ops/sample | swing | delay added |
+|---|---|---|---|
+| none | 356 | 1.79 ms | - |
+| 1 | 9 | 1.54 ms | 0.35 ms |
+| 3 | 27 | 1.03 ms | 1.09 ms |
+| 8 | 72 | 0.21 ms | 2.96 ms |
+
+Commit `a40edf7d` quoted 0.36 ms of swing for 0.02 ms of added delay from one section. That fit was
+unstable and the number is wrong; this table replaces it. An all-pass can add delay and cannot remove it,
+so the fit lifts the fast middle of the band toward the slow edges and the delay belongs in the sentence
+next to the swing. The sections cannot be folded into the convolution taps either: a stable FIR with
+constant group delay is the linear-phase design, delay and all.
+
+The four figures in the groups.io reply are `group_delay_plots.py`, which reads those CSVs and nothing
+else; it fits the equaliser itself, so it needs the same two runs of `--delay-curve` plus the geometry,
+phase and floor rows above. Run it from this directory:
+
+```sh
+sh build-sweep.sh /path/to/mchf-eclipse /tmp/def_gd.csv --group-delay
+sh build-sweep.sh /path/to/mchf-eclipse /tmp/def_curve.csv --delay-curve
+python3 group_delay_plots.py /tmp /tmp/figures
+```
+
+What the two IIR stages are doing, measured from `--chain` against the plain sweep: the convolution taps
+alone are flat to 0.00-0.06 dB of passband ripple, and putting the path's elliptic IIR behind them brings
+the median back to 1.00 dB, up to 2.0 dB on the widest paths. The pair alone measures 0.00-1.76 dB. So the
+IIR is not tidying up after the pair - it is the ripple, once the FIR is itself the band. It is a
+10th-order elliptic lowpass (Fpass 2500 Hz, Astop 60 dB) at the decimated rate, so it shapes the audio band
+and anti-aliases for 12 kHz, and the post-AGC one reconstructs after the interpolation; neither is sideband
+selection, so neither is replaced. Whether the elliptic still earns its 1 dB and its 4 ms of delay swing on
+the CW paths now that the FIR is clean is open, and so is making the phase a per-path argument rather than
+a build flag. Nothing in this section has been listened to.
+
 `build.sh` compiles `compare.c` against the same shipped sources the probe uses - `audio_convolution.c`
 as text, the host FFT in `../convolution_fft.c`, and `FilterPathInfo[]` cut out of `audio_filter.c` - so
 its numbers are the radio's, and it takes the geometry flags (`-DFFT_CONVOLUTION_SIZE=...`) the same way
