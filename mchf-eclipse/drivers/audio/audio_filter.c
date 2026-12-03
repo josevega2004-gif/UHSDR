@@ -1235,11 +1235,15 @@ void AudioFilter_SetTxHilbertFIR(void)
     //
     // phase adjustment is now done in audio_driver.c audio_tx_processor
 
-    IQ_FilterDescriptor iq_tx_filter =
-            (ts.tx_filter == TX_FILTER_BASS ||
-            		//             ts.tx_filter == TX_FILTER_WIDE_TREBLE) ? iq_tx_wide:iq_tx_narrow;
-            		// FIXME: dirty trial: always use the "wide" 201 tap Hilbert filter
-             ts.tx_filter == TX_FILTER_SOPRANO) ? iq_tx_wide:iq_tx_wide;
+    // Only one TX Hilbert pair exists in the build. The selector that used to sit here read
+    // "(tx_filter == BASS || tx_filter == SOPRANO) ? iq_tx_wide : iq_tx_wide" - it computed a
+    // choice and then ignored it, with a "dirty trial" FIXME attached and the real alternative
+    // commented out above it. iq_tx_narrow sits inside an `#if 0` at filters/iq_tx_filter.c:21 from
+    // commit 181206d3 (2018-03-04, "comment out unused TX filter"), and contributes no symbol to
+    // either linked image (zero hits in both .map files), so there was never a second candidate here.
+    // Stated plainly instead: the TX voice profile still selects the IIR TX filter in
+    // TxProcessor_Set() (tx_processor.c); it has never selected this Hilbert FIR.
+    const IQ_FilterDescriptor iq_tx_filter = iq_tx_wide;
 
 
     const uint32_t tx_iq_num_taps = iq_tx_filter.num_taps;

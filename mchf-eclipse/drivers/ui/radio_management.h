@@ -249,7 +249,7 @@ typedef struct SWRMeter
     float rev_dbm;          // reverse power in dBm
     float vswr;             // vswr
     float vswr_dampened;        // dampened VSWR reading
-    bool  pwr_meter_disp;       // TRUE if numerical FWD/REV power metering (in milliwatts) is to be displayed
+    uint8_t  pwr_meter_disp;       // TRUE if numerical FWD/REV power metering (in milliwatts) is to be displayed
     bool  pwr_meter_was_disp;   // TRUE if numerical FWD/REV power metering WAS displayed (used to clear it)
     uchar   p_curr;         // count used to update power meter
     uchar   sensor_null;        // used to null out the sensor offset voltage

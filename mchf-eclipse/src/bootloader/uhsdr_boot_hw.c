@@ -95,7 +95,7 @@ void mchfBl_PinToggle(Led_TypeDef Led)
 
 void mchfBl_ButtonInit(Button_TypeDef Button, ButtonMode_TypeDef Button_Mode)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     mchfBl_PortClock((uint32_t)BUTTON_PORT[Button]);
 
@@ -125,7 +125,7 @@ uint32_t mchfBl_ButtonGetState(Button_TypeDef Button)
 
 void mcHF_PowerOff()
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Mode = GPIO_MODE_INPUT;
     GPIO_InitStructure.Pull = GPIO_PULLUP;

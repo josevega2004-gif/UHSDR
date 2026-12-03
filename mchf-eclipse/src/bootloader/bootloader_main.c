@@ -63,7 +63,7 @@ static void Bootloader_DisplayInit()
 
     // we need to set the touch screen CS signal to high, otherwise SPI displays
     // will not be detectable
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Pull     = GPIO_PULLUP;
     GPIO_InitStructure.Speed    = GPIO_SPEED_FREQ_VERY_HIGH;

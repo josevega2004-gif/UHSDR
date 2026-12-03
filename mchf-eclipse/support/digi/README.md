@@ -2412,15 +2412,17 @@ make clean && make -j4 all \
   CONFIGFLAGS='-DUI_BRD_MCHF -DRF_BRD_MCHF -DUSE_CONVOLUTION -DCONVOLUTION_OFF_FOR_TEST -DCONVOLUTION_MEASURE -DCONVOLUTION_LEVEL_STATS'
 ```
 
-What those two commands produce, and what they cost in the image itself.  All six rows were rebuilt at
-`4e20b329` with the commands in this section, and the named images below are those builds:
+What those two commands produce, and what they cost in the image itself.  All six rows were rebuilt with
+the commands in this section, and the named images below are those builds. Those files are
+`make` outputs and this repo's `.gitignore` keeps `fw-*.bin`, `fw-*.elf` and `fw-*.map` out of git
+(lines 11-14), so they exist only in the tree you built them in:
 
 | build | text | `.bss` | stack headroom at link time |
 |---|---|---|---|
-| measurement, geometry 256 | 422,913 | 149,524 | 40,744 |
-| same with `CONVOLUTION_OFF_FOR_TEST` | 378,361 | 141,212 | 49,056 |
-| same with `-DFFT_CONVOLUTION_SIZE=128` | 382,097 | 125,972 | 64,296 |
-| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,561 | 149,524 | 40,744 |
+| measurement, geometry 256 | 422,849 | 149,524 | 40,744 |
+| same with `CONVOLUTION_OFF_FOR_TEST` | 378,297 | 141,212 | 49,056 |
+| same with `-DFFT_CONVOLUTION_SIZE=128` | 382,033 | 125,972 | 64,296 |
+| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,497 | 149,524 | 40,744 |
 | convolution, no measurement | 421,177 | 149,436 | 40,832 |
 | as it ships, option off | 376,793 | 93,964 | 96,304 |
 
@@ -2474,9 +2476,19 @@ were linked with the same measurement configuration, the same geometry and the s
 (arm-none-eabi-gcc 14.2.1), to find out what it would buy. It is not adopted, and the reason is in the
 instruction streams rather than in the size report.
 
-What `-O3` costs: text 422,913 to 503,137, so 80,224 bytes, nineteen per cent. `.bss` moves sixteen bytes
+What `-O3` costs: text 422,849 to 503,073, so 80,224 bytes, nineteen per cent. `.bss` moves sixteen bytes
 in its favour, which leaves the stack margin the filter lives against unchanged, and on the tight
-`BUILDFOR=F4-512KB` target the whole firmware would go from 88,939 bytes free to 11,095.
+`BUILDFOR=F4-512KB` target the whole firmware would go from 89,003 bytes free to 11,159. Both halves of that last pair moved by exactly
+the 64 bytes the dead TX Hilbert selector took out of the instrumented builds, which is a useful check
+that the two measurements are looking at the same tree.
+
+That 64 bytes is worth a sentence, because it did not behave uniformly. It disappeared from the four
+instrumented images and from the `F4-512KB` small build, but not from the two uninstrumented
+`F4-1024KB` images: `convolution, no measurement` and `as it ships, option off` are unchanged at 421,177
+and 376,793. Deleting a ternary whose two branches named the same object should not be selective like
+that. The likely reading is that in those two configurations the operands were already eliminated, so the
+explicit `const` descriptor copy costs the same as the dead comparison did; but that has not been run
+down, and what is recorded here is the measurement rather than the explanation.
 
 What it buys, per function, read off the two images:
 

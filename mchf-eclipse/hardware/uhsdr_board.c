@@ -65,7 +65,7 @@ static void mchf_board_debug_init(void)
     // as well which renders it unusable
     #error "Debug Build No Longer Supported, needs alternative way of communication"
     USART_InitTypeDef USART_InitStructure;
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     USART_InitStructure.USART_BaudRate = 921600;//230400;
     USART_InitStructure.USART_WordLength = USART_WordLength_8b;
@@ -105,7 +105,7 @@ static void mchf_board_debug_init(void)
 
 static void Board_TxRxCntrPin_Init(void)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
 
     GPIO_InitStructure.Mode = GPIO_MODE_OUTPUT_PP;
@@ -144,7 +144,7 @@ static void Board_Adc_Init(void)
 
 static void Board_PowerDown_Init(void)
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Mode = GPIO_MODE_OUTPUT_PP;
     GPIO_InitStructure.Pull = GPIO_NOPULL;
@@ -173,7 +173,7 @@ static void Board_BandCntr_Init(void)
 {
 #ifdef UI_BRD_MCHF
     // FIXME: USE HAL Init here as well, this handles also the multiple Ports case
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Mode 	= GPIO_MODE_OUTPUT_PP;
     GPIO_InitStructure.Pull 	= GPIO_NOPULL;
@@ -192,7 +192,7 @@ static void Board_BandCntr_Init(void)
 
 static void Board_Touchscreen_Init()
 {
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Mode 	= GPIO_MODE_INPUT;
     GPIO_InitStructure.Pull 	= GPIO_PULLUP;
@@ -318,7 +318,7 @@ void Board_Powerdown()
     // simply setting the OUTPUT to high did not do the trick here
     // worked on F4, though.
 
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     GPIO_InitStructure.Mode = GPIO_MODE_INPUT;
     GPIO_InitStructure.Pull = GPIO_PULLUP;

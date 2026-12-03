@@ -2948,7 +2948,9 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         snprintf(options,32, "  %u", ts.pa_bias);
         break;
     case CONFIG_FWD_REV_PWR_DISP:   // Enable/disable display of FWD/REV A/D inputs on power sensor
-        var_change = UiDriverMenuItemChangeEnableOnOffBool(var, mode, &swrm.pwr_meter_disp,0,options,&clr);
+        // uint8_t variant, not ...EnableOnOffBool: swrm.pwr_meter_disp is stored by ConfigEntry_UInt8,
+        // so the field itself must be one byte wide or the EEPROM only ever sees its low byte.
+        var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &swrm.pwr_meter_disp,0,options,&clr);
         break;
     case CONFIG_RF_FWD_PWR_NULL:        // RF power FWD power meter calibrate
         if(swrm.pwr_meter_disp)
@@ -4327,7 +4329,9 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         break;
 
     case CONFIG_CAT_PTT_RTS:
-        var_change = UiDriverMenuItemChangeEnableOnOffBool(var, mode, &ts.enable_ptt_rts,0,options,&clr);
+        // uint8_t variant, not ...EnableOnOffBool - see the note at the swrm.pwr_meter_disp call: this
+        // field is a ConfigEntry_UInt8 in ui_configuration.c.
+        var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.enable_ptt_rts,0,options,&clr);
         break;
 
     case MENU_DEBUG_OSC_SI5351_PLLRESET:

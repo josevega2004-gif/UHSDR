@@ -194,7 +194,7 @@ uint32_t Keypad_ButtonStates()
 void Keypad_KeypadInit()
 {
     UhsdrHwKey_t* keyMap = &hwKeys;
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     // Common init
     GPIO_InitStructure.Mode = GPIO_MODE_INPUT;

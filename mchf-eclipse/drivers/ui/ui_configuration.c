@@ -251,6 +251,33 @@ static bool UiConfiguration_LayoutMigrationRequired(void)
 // from eeprom, we read -1 from the new location and leave it there. Unless -1 is the default value or the range of the int configuration parameter does not include -1
 // we will not automatically set the default value, which can be a problem.
 
+// Width guard for the single-byte entries below. The tree's `bool` is `typedef int bool`
+// (hardware/uhsdr_types.h:39), so a `bool` field is four bytes while ConfigEntry_UInt8 reads and writes
+// only the first of them; the other three are whatever the RAM copy already held. That is why
+// swrm.pwr_meter_disp and ts.enable_ptt_rts are uint8_t rather than bool.
+//
+// Five further entries (EEPROM_MIC_BOOST, EEPROM_RTTY_SHIFT_IDX, EEPROM_RTTY_SPEED_IDX, EEPROM_PSK_SPEED_IDX
+// and EEPROM_CW_DECODER_BLOCKSIZE) were the other way round: one-byte targets registered as
+// ConfigEntry_UInt32_16 / ConfigEntry_Int32_16, whose helpers move data through `volatile uint32_t*` /
+// `volatile int32_t*`. A load therefore wrote four bytes into a one-byte member and a save read four
+// bytes back out of it, so each one also touched the members that follow it. They are UInt8 now. Every
+// one of those typeIds occupies one 16-bit EEPROM word either way, so this is not a layout change and
+// existing EEPROM contents still decode the same.
+_Static_assert(sizeof(swrm.pwr_meter_disp) == 1,
+               "EEPROM_PWR_METER_DISP is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(ts.enable_ptt_rts) == 1,
+               "EEPROM_ENABLE_PTT_RTS is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(ts.tx_mic_boost) == 1,
+               "EEPROM_MIC_BOOST is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(rtty_ctrl_config.shift_idx) == 1,
+               "EEPROM_RTTY_SHIFT_IDX is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(rtty_ctrl_config.speed_idx) == 1,
+               "EEPROM_RTTY_SPEED_IDX is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(psk_ctrl_config.speed_idx) == 1,
+               "EEPROM_PSK_SPEED_IDX is a ConfigEntry_UInt8: the field must be one byte wide");
+_Static_assert(sizeof(cw_decoder_config.blocksize) == 1,
+               "EEPROM_CW_DECODER_BLOCKSIZE is a ConfigEntry_UInt8: the field must be one byte wide");
+
 const ConfigEntryDescriptor ConfigEntryInfo[] =
 {
     // { ConfigEntry_UInt16, EEPROM_ZERO_LOC,&dummy_value16,0xffff,0,0xffff},
@@ -282,7 +309,7 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_Int32_16, EEPROM_AGC_WDSP_HANG_TIME,&agc_wdsp_conf.hang_time, AGC_WDSP_HANG_TIME_DEFAULT,10,5000}, // NO INT DEFAULT PROBLEM
     { ConfigEntry_Int32_16, EEPROM_AGC_WDSP_HANG_THRESH,&agc_wdsp_conf.hang_thresh, AGC_WDSP_HANG_THRESH_DEFAULT,-20,120}, // INT DEFAULT PROBLEM,see above
     { ConfigEntry_Int32_16, EEPROM_AGC_WDSP_TAU_HANG_DECAY,&agc_wdsp_conf.tau_hang_decay, AGC_WDSP_TAU_HANG_DECAY_DEFAULT,100,5000}, // NO INT DEFAULT PROBLEM
-    { ConfigEntry_Int32_16, EEPROM_MIC_BOOST,&ts.tx_mic_boost, MIC_BOOST_DEFAULT,MIC_BOOST_MIN,MIC_BOOST_MAX},
+    { ConfigEntry_UInt8, EEPROM_MIC_BOOST,&ts.tx_mic_boost, MIC_BOOST_DEFAULT,MIC_BOOST_MIN,MIC_BOOST_MAX},
     { ConfigEntry_UInt8, EEPROM_AM_CARRIER_LEVEL,&ts.am_carrier_level,AM_CARRIER_LEVEL_DEFAULT,AM_CARRIER_LEVEL_MIN,AM_CARRIER_LEVEL_MAX},
     { ConfigEntry_UInt8, EEPROM_AM_TX_SIDEBAND,&ts.am_tx_sideband,AmSideband_Both,AmSideband_Both,AmSideband_USB},
     { ConfigEntry_UInt8, EEPROM_AM_PEP_HOLD,&ts.am_carrier_pep_hold,AM_PEP_HOLD_DEFAULT,AM_PEP_HOLD_MIN,AM_PEP_HOLD_MAX},
@@ -420,9 +447,9 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_DIGI_MODE_CONF,&ts.digital_mode,DigitalMode_RTTY,DigitalMode_RTTY,DigitalMode_Num_Modes-1},
     // the digi mode parameters the encoders change: until now they only existed in the static
     // initializers of rtty.c / psk.c, so every power cycle lost the shift and speed the operator had set
-    { ConfigEntry_UInt32_16, EEPROM_RTTY_SHIFT_IDX,&rtty_ctrl_config.shift_idx,RTTY_SHIFT_170,RTTY_SHIFT_85,RTTY_SHIFT_NUM-1},
-    { ConfigEntry_UInt32_16, EEPROM_RTTY_SPEED_IDX,&rtty_ctrl_config.speed_idx,RTTY_SPEED_45,RTTY_SPEED_45,RTTY_SPEED_NUM-1},
-    { ConfigEntry_UInt32_16, EEPROM_PSK_SPEED_IDX,&psk_ctrl_config.speed_idx,PSK_SPEED_31,PSK_SPEED_31,PSK_SPEED_NUM-1},
+    { ConfigEntry_UInt8, EEPROM_RTTY_SHIFT_IDX,&rtty_ctrl_config.shift_idx,RTTY_SHIFT_170,RTTY_SHIFT_85,RTTY_SHIFT_NUM-1},
+    { ConfigEntry_UInt8, EEPROM_RTTY_SPEED_IDX,&rtty_ctrl_config.speed_idx,RTTY_SPEED_45,RTTY_SPEED_45,RTTY_SPEED_NUM-1},
+    { ConfigEntry_UInt8, EEPROM_PSK_SPEED_IDX,&psk_ctrl_config.speed_idx,PSK_SPEED_31,PSK_SPEED_31,PSK_SPEED_NUM-1},
 	{ ConfigEntry_Int32_16, EEPROM_BASS_GAIN,&ts.dsp.bass_gain,2,-20,20}, // INT DEFAULT PROBLEM,see above
     { ConfigEntry_Int32_16, EEPROM_TREBLE_GAIN,&ts.dsp.treble_gain,0,-20,20},  // MINOR INT DEFAULT PROBLEM,see above
     { ConfigEntry_UInt8, EEPROM_TX_FILTER,&ts.tx_filter,0,0,TX_FILTER_BASS},
@@ -482,7 +509,7 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
 	{ ConfigEntry_UInt16, EEPROM_DSP_MODE_MASK,&ts.dsp.mode_mask,DSP_SWITCH_MODEMASK_ENABLE_DEFAULT,DSP_SWITCH_MODEMASK_ENABLE_DSPOFF,DSP_SWITCH_MODEMASK_ENABLE_MASK},
     { ConfigEntry_UInt8, EEPROM_ENABLE_PTT_RTS,&ts.enable_ptt_rts,0,0,1},
 	{ ConfigEntry_UInt32_16, EEPROM_CW_DECODER_THRESH,&cw_decoder_config.thresh,CW_DECODER_THRESH_DEFAULT,CW_DECODER_THRESH_MIN,CW_DECODER_THRESH_MAX}, // NO INT DEFAULT PROBLEM
-	{ ConfigEntry_Int32_16, EEPROM_CW_DECODER_BLOCKSIZE,&cw_decoder_config.blocksize,CW_DECODER_BLOCKSIZE_DEFAULT,CW_DECODER_BLOCKSIZE_MIN,CW_DECODER_BLOCKSIZE_MAX}, // NO INT DEFAULT PROBLEM
+	{ ConfigEntry_UInt8, EEPROM_CW_DECODER_BLOCKSIZE,&cw_decoder_config.blocksize,CW_DECODER_BLOCKSIZE_DEFAULT,CW_DECODER_BLOCKSIZE_MIN,CW_DECODER_BLOCKSIZE_MAX}, // NO INT DEFAULT PROBLEM
 	{ ConfigEntry_UInt8x2, EEPROM_SMETER_ALPHAS,&sm.config.alphaCombined,CONFIG_UINT8x2_COMBINE(SMETER_ALPHA_ATTACK_DEFAULT, SMETER_ALPHA_DECAY_DEFAULT), CONFIG_UINT8x2_COMBINE(SMETER_ALPHA_MIN, SMETER_ALPHA_MIN), CONFIG_UINT8x2_COMBINE(SMETER_ALPHA_MAX,SMETER_ALPHA_MAX) },
     { ConfigEntry_UInt8, EEPROM_VSWR_PROTECTION_THRESHOLD,&ts.vswr_protection_threshold,1,1,10},
 	{ ConfigEntry_UInt16, EEPROM_EXPFLAGS1,&ts.expflags1,EXPFLAGS1_CONFIG_DEFAULT,0,0xffff},

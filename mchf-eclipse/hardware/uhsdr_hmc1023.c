@@ -265,7 +265,7 @@ void hmc1023_init()
     /*Configure GPIO pin Output Level */
     HAL_GPIO_WritePin(HMC1023_CS_PORT, HMC1023_CS_PIN, GPIO_PIN_SET);
 
-    GPIO_InitTypeDef GPIO_InitStruct;
+    GPIO_InitTypeDef GPIO_InitStruct = {0};
     /*Configure GPIO pins : PFPin PFPin PFPin */
     GPIO_InitStruct.Pin = HMC1023_CS_PIN;
     GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;

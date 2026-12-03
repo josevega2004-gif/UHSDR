@@ -678,7 +678,7 @@ void UiLcdHy28_SpiInit(bool hispeed, mchf_display_types_t display_type)
 void UiLcdHy28_GpioInit(mchf_display_types_t display_type)
 {
 
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
     // Common misc pins settings
     GPIO_InitStructure.Mode = GPIO_MODE_OUTPUT_PP;
     GPIO_InitStructure.Speed = GPIO_SPEED_FREQ_HIGH;
@@ -747,7 +747,7 @@ void UiLcdHy28_SpiDeInit()
     // __HAL_SPI_DISABLE(&hspiDisplay);
     // HAL_SPI_DeInit(&hspiDisplay);
 
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef GPIO_InitStructure = {0};
 
     // Set as inputs
     GPIO_InitStructure.Mode		= GPIO_MODE_INPUT;
