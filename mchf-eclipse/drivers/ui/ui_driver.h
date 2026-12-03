@@ -212,7 +212,7 @@ void UiDriver_BacklightDimHandler(void);
 
 void UiDriver_TextMsgPutChar(char ch);
 
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+#ifdef USE_DIGI_TEXT_PAGE // one place decides which modes print text: hardware/uhsdr_board_config.h
 #define NAVTEX_PAGE_MAX 512      // two pages of characters: more than any screen can show, and the
                                  // drawer decides how many rows and columns fit from the font
 

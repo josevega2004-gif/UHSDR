@@ -33,6 +33,10 @@
 #ifdef USE_MFSK_PROCESSOR
 #include "../../digi/mfsk_rx.h"   // MFSK_RX_BASE_HZ and the width of the bank, for the mode markers
 #endif
+
+#ifdef USE_OLIVIA_PROCESSOR
+#include "../../digi/olivia_rx.h" // OL_RX_BASE_HZ and OL_RX_SPACING_HZ, for the mode markers
+#endif
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -334,6 +338,17 @@ static void UiSpectrum_UpdateSpectrumPixelParameters()
                 // half a tone spacing off is the end of the decode, see the reference table's tune rows
                 mode_marker[0] = MFSK_RX_BASE_HZ;
                 mode_marker[1] = MFSK_RX_BASE_HZ + (is_demod_mfsk8() ? 31 * 7.8125f : 15 * 15.625f);
+                sd.marker_num = 2;
+                break;
+#endif
+#ifdef USE_OLIVIA_PROCESSOR
+            case DigitalMode_OLIVIA:
+                // thirty-two tones 31.25 Hz apart: a 1 kHz bank aimed so that its first tone sits at
+                // OL_RX_BASE_HZ. The whole span must be visible, because Olivia fails the way MFSK
+                // fails when the comb is off the grid - not quieter, but gone; see the README on the
+                // grid the bank is pinned to.
+                mode_marker[0] = OL_RX_BASE_HZ;
+                mode_marker[1] = OL_RX_BASE_HZ + 31 * OL_RX_SPACING_HZ;
                 sd.marker_num = 2;
                 break;
 #endif
@@ -1202,7 +1217,7 @@ static void UiSpectrum_DrawHellPaper(void)
 }
 #endif
 
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)   // MFSK text arrives on the same page
+#ifdef USE_DIGI_TEXT_PAGE   // MFSK text arrives on the same page
 /* The NAVTEX text page, drawn in the rectangle the waterfall would have used.
  *
  * Rows and columns are computed from the font and the waterfall geometry rather than written down, for
@@ -1251,12 +1266,22 @@ static void UiSpectrum_DrawNavtexText(void)
              UiDriver_NavtexLocked() ? "lock" : "find",
              (unsigned long) UiDriver_NavtexChars(),
              UiDriver_NavtexLocked() ? "" : ".");
-#ifdef USE_MFSK_PROCESSOR
+#if defined(USE_MFSK_PROCESSOR) || defined(USE_OLIVIA_PROCESSOR)
     // the needle, not a dial: MFSK's tone bank is 234 Hz wide and must stay where it is aimed, so what the
     // receiver can offer is the direction and size of the last couple of hertz.  A station 8 Hz off reads
     // less than it is, which is why this says which way to go rather than how far - see the README on the
     // leakage estimator and the grid the bank is pinned to.
-    if (is_demod_mfsk() && UiDriver_NavtexLocked())
+    // each half of this test exists only when its receiver is compiled, hence the shape
+    if ((
+#ifdef USE_MFSK_PROCESSOR
+            is_demod_mfsk()
+#else
+            false
+#endif
+#ifdef USE_OLIVIA_PROCESSOR
+            || is_demod_olivia()
+#endif
+            ) && UiDriver_NavtexLocked())
     {
         snprintf(line + strlen(line), sizeof(line) - strlen(line), " %+dHz",
                  (int) UiDriver_NavtexTuneHz());
@@ -1697,7 +1722,7 @@ static void UiSpectrum_RedrawSpectrum()
 			}
 			else
 #endif
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+#ifdef USE_DIGI_TEXT_PAGE
     			// NAVX takes the waterfall's space: the text page is what a NAVTEX operator needs, the
     			// waterfall is what everyone else needs, and the screen has room for one of them here.
     			// MFSK is the same kind of mode - text, arriving, worth more than the waterfall.

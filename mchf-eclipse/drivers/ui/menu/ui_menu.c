@@ -4324,6 +4324,9 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
             {
                 // the same entry point as the mode box uses, so both always agree
                 UiDriver_SetDigitalMode(digital_mode);
+                // the clamp inside refuses a mode this build has no receiver for, so re-read
+                // what was actually selected instead of showing what was asked for
+                digital_mode = ts.digital_mode;
             }
         }
         break;

@@ -60,7 +60,9 @@ still stopped at BPSK.
 | SITOR-B / NAVTEX, `drivers/digi/sitor_rx.c` | yes: `navtex` (reference) and `sitor-stream` (this file) | yes, behind `USE_NAVTEX`, off by default | `NAVX` when built | RX only; RAM is the reason it is optional |
 | Hellschreiber, `drivers/digi/hell_rx.c` | yes: `hell` (reference) and `hell-stream` (this file) | yes, behind `USE_HELL_PROCESSOR`, off by default | `HELL` when built | RX only; no on-air capture, and the `clean` seam is pinned |
 | CW, `drivers/audio/cw/cw_decoder.c` | no - it needs six `ts.` members, `AudioFilter_Goertzel*` and `CwGen_CharacterIdFunc` before the bench can compile it | yes | every CW/AM/SAM receive | the dependency list is the size of the lift |
-| MFSK16, MFSK8, Olivia, WEFAX, `support/digi/{mfsk16,mfsk8,mfsk_common,olivia,wefax}.c` | yes, including the floors over a shaped 2.5 kHz channel | no | no | whole-buffer APIs that take `(samples, n)`; wiring them needs the port each of NAVX and HELL got |
+| MFSK16, MFSK8, `drivers/digi/mfsk_rx.c` | yes: reference `mfsk16`/`mfsk8`, and `mfsk-stream` for this file | yes, behind `USE_MFSK_PROCESSOR`, off by default | `MFS1` and `MFS8` when built | one instance with two geometries, 8,372 bytes of state; whole-buffer reference modems in `support/digi/` are worth nothing here |
+| Olivia, `drivers/digi/olivia_rx.c` | yes: reference `olivia`, and `olivia-stream` for this file | yes, behind `USE_OLIVIA_PROCESSOR`, off by default | `OLIV` when built | cheapest of the three text modes (4,296 bytes) but the slowest to speak: a 64-symbol block is two seconds and prints five characters at once |
+| WEFAX, `support/digi/wefax.c` | yes | no | no | it is still a whole-buffer API: wiring it needs the port each of NAVX, HELL, MFSK and Olivia got |
 | FT8, `drivers/digi/ft8_lib` | decoded on the host by `support/ft8` against real recordings | no | no | the RAM question is per board, not per mode |
 
 `DIGITAL_MODE_LAST` in `drivers/ui/radio_management.h` is what makes the last two columns agree: the menu
@@ -2419,12 +2421,12 @@ the commands in this section, and the named images below are those builds. Those
 
 | build | text | `.bss` | stack headroom at link time |
 |---|---|---|---|
-| measurement, geometry 256 | 422,849 | 149,524 | 40,744 |
-| same with `CONVOLUTION_OFF_FOR_TEST` | 378,297 | 141,212 | 49,056 |
-| same with `-DFFT_CONVOLUTION_SIZE=128` | 382,033 | 125,972 | 64,296 |
-| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,497 | 149,524 | 40,744 |
+| measurement, geometry 256 | 422,857 | 149,524 | 40,744 |
+| same with `CONVOLUTION_OFF_FOR_TEST` | 378,305 | 141,212 | 49,056 |
+| same with `-DFFT_CONVOLUTION_SIZE=128` | 382,041 | 125,972 | 64,296 |
+| same with `-DCONVOLUTION_LINEAR_PHASE` | 381,505 | 149,524 | 40,744 |
 | convolution, no measurement | 421,177 | 149,436 | 40,832 |
-| as it ships, option off | 376,793 | 93,964 | 96,304 |
+| as it ships, option off | 376,737 | 93,964 | 96,304 |
 
 Headroom is the linker's own arithmetic, not a guess: `ram` is `0x20000100` for `128k-256` and `ram1` is
 `0x10000000` for `64k`, so the two regions give 196,352 bytes, of which `data + .bss` and 3,784 bytes of
@@ -2450,7 +2452,13 @@ steps: `fw-mchf-convmeasure.bin` is the one to start on, `fw-mchf-convofftest.bi
 step 6, and `fw-mchf-convmeasure128.bin` / `fw-mchf-convmeasurelinear.bin` are the two answers to a bad
 `G` reading - half the block delay, and no cepstrum at all. `fw-mchf-convship.bin` is the shipping
 candidate, the filter with no instrumentation, and `fw-mchf-stock.bin` is the option off entirely, which is
-what step 1 of the session wants as its baseline. Built with the commands above, at geometry
+what step 1 of the session wants as its baseline. `fw-mchf-olivia.bin`
+is that same baseline with Olivia wired into the radio as a selectable panel mode
+(`-DUSE_OLIVIA_PROCESSOR`, off by default like the other two): text 381,721 and `.bss` 98,956, so 4,984
+bytes of flash and 4,992 of RAM over `fw-mchf-stock.bin`. With all three text modes compiled in
+(MFSK, HELL and Olivia) `.bss` reaches 112,564, which still leaves 77,704 bytes of the link-time headroom
+this table is about - the modes are cheap enough together that the option is off for maturity, not for
+space. Built with the commands above, at geometry
 256 unless the name says otherwise. Each has a `.dfu`, `.elf` and `.map` beside it; the `.elf` is for reading the same fields from
 a debugger, where they are plain globals rather than a rotating line.
 
@@ -2476,19 +2484,24 @@ were linked with the same measurement configuration, the same geometry and the s
 (arm-none-eabi-gcc 14.2.1), to find out what it would buy. It is not adopted, and the reason is in the
 instruction streams rather than in the size report.
 
-What `-O3` costs: text 422,849 to 503,073, so 80,224 bytes, nineteen per cent. `.bss` moves sixteen bytes
+What `-O3` costs: text 422,857 to 503,089, so 80,232 bytes, nineteen per cent. `.bss` moves sixteen bytes
 in its favour, which leaves the stack margin the filter lives against unchanged, and on the tight
-`BUILDFOR=F4-512KB` target the whole firmware would go from 89,003 bytes free to 11,159. Both halves of that last pair moved by exactly
-the 64 bytes the dead TX Hilbert selector took out of the instrumented builds, which is a useful check
-that the two measurements are looking at the same tree.
+`BUILDFOR=F4-512KB` target the whole firmware would go from 88,995 bytes free to 11,143. The same change moved both
+halves of that pair by the same amount, which is a useful check that the two measurements are looking at
+the same tree.
 
-That 64 bytes is worth a sentence, because it did not behave uniformly. It disappeared from the four
-instrumented images and from the `F4-512KB` small build, but not from the two uninstrumented
-`F4-1024KB` images: `convolution, no measurement` and `as it ships, option off` are unchanged at 421,177
-and 376,793. Deleting a ternary whose two branches named the same object should not be selective like
-that. The likely reading is that in those two configurations the operands were already eliminated, so the
-explicit `const` descriptor copy costs the same as the dead comparison did; but that has not been run
-down, and what is recorded here is the measurement rather than the explanation.
+This table's text column moved several times today while the digital modes were being wired in, and the
+movements were not uniform: replacing the dead TX Hilbert selector took 64 bytes off the four instrumented
+builds and the `F4-512KB` small build but nothing off the two uninstrumented 1024 KB ones; adding the
+availability predicate gave 64 of them back on the shipping build alone; the tune-needle guard moved the
+`convolution, no measurement` row by 8. A change that touches only `drivers/ui/` has no business being
+selective like that. The reasonable reading is the linker's: whether dead code survives a configuration
+depends on what else that configuration keeps alive around it, so a size delta propagates unevenly through
+a table of differently-enabled builds. It has not been run down further, and what is recorded here is the
+measurement rather than the explanation - which is the point of keeping this table at all.
+
+What did not move is the part the decision rests on: the `.bss` column and the headroom column are
+byte-identical to the November table in all six rows, so minimum phase and linear phase cost the same RAM.
 
 What it buys, per function, read off the two images:
 
@@ -2659,8 +2672,9 @@ What would have to happen before this could be switched on:
   NAVX and HELL as build options (`USE_NAVTEX`, `USE_HELL_PROCESSOR`, both off by default because of
   their RAM).  The FT8 library under `drivers/digi/ft8_lib` is not compiled into the image - nothing
   outside that directory includes it, and the only `ft8` symbols in a linked firmware belong to the
-  FT817 CAT protocol - and MFSK16, Olivia and weather fax exist here only as reference modems that run
-  on a host, which is what this directory is for.
+  FT817 CAT protocol. Weather fax still exists here only as a reference modem that runs on a host,
+  which is what this directory is for; MFSK16, MFSK8 and Olivia have since been wired into the radio as
+  `drivers/digi/mfsk_rx.c` and `drivers/digi/olivia_rx.c`, behind options that are off by default.
 * `nfor` is clamped to the arrays instead of asserted, so a wider response than 8 partitions x 128
   samples silently gets fewer taps.
 

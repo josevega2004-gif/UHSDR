@@ -310,6 +310,7 @@ const char* const digimodes[DigitalMode_Num_Modes] =
     [DigitalMode_HELL]   = "HELL",
     [DigitalMode_MFSK16] = "MFS1",
     [DigitalMode_MFSK8]  = "MFS8",
+ [DigitalMode_OLIVIA] = "OLIV", // four characters, like the entries above it
 };
 
 static void RadioManagement_SetCouplingForFrequency(uint32_t freq);
@@ -1217,7 +1218,7 @@ void RadioManagement_SetDemodMode(uint8_t new_mode)
 
     if (new_mode == DEMOD_DIGI)
     {
-        if ((ts.digital_mode < DigitalMode_RTTY) || (ts.digital_mode > DIGITAL_MODE_LAST))
+        if (!DigitalMode_IsCompiled(ts.digital_mode))
         {
             // no (or an invalid, or a not-compiled-in) digital mode selected, use the first one
             ts.digital_mode = DigitalMode_RTTY;
@@ -1905,7 +1906,9 @@ void RadioManagement_ToggleVfoAB()
 
     // the band memory keeps the digital mode which was used on that VFO, a memory which never
     // used digital mode keeps the current selection (DigitalMode_None is only the idle state)
-    if ((stored_digital_mode >= DigitalMode_RTTY) && (stored_digital_mode <= DIGITAL_MODE_LAST))
+    // a band memory can name a mode this build has no receiver for (it was written by a firmware that
+    // had it, or by one that offered a mode between two that remained); keep the current selection then
+    if (DigitalMode_IsCompiled(stored_digital_mode))
     {
         digitalModeDiffers = stored_digital_mode != ts.digital_mode;
         ts.digital_mode = stored_digital_mode;

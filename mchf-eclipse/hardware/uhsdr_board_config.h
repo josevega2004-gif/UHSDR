@@ -212,15 +212,35 @@
 // OPTION
 // MFSK16 and MFSK8, the two members of the ZL1BPU/IZ8BLY family.  Both are the same receiver
 // (drivers/digi/mfsk_rx.c) with a different tone geometry, so one switch adds both modes and the panel
-// offers whichever the build has.  Off by default because of the RAM: sizeof(MfskRx) is 12,992 bytes,
-// half of what the NAVX receiver costs and more than twice what Hellschreiber costs, and the F407 has
-// 128 kB of it in every configuration.  What is bought for that is graded by "make -C support/digi
-// mfsk-stream": exact text from the third character of a clean MFSK16 message on, 7.7 % character error
+// offers whichever the build has. Off by default because of the RAM: sizeof(MfskRx) is 8,372 bytes
+// measured as a file-scope instance - 30 % of what the NAVX receiver costs (28,296) and nearly twice
+// what Hellschreiber costs (4,560) - and the F407 has 128 kB of it in every configuration.
+// What is bought for that is graded by "make -C support/digi mfsk-stream": exact text from the third
+// character of a clean MFSK16 message on, 7.7 % character error
 // at 3 dB, and a symbol clock that follows a station 1 % off its nominal rate - which the reference
 // modem, fitted to the whole take, cannot do because it has no clock to follow.  It also loses the lock
 // at -16 dB, where the whole-take modem still decodes: the straddles that mark the symbol boundaries are
 // what the streaming receiver runs on, and at that SNR they stop arriving.  See support/digi/README.md.
 // #define USE_MFSK_PROCESSOR
+
+// OPTION
+// Olivia, the third member of the same comb family (drivers/digi/olivia_rx.c): 32 tones 31.25 Hz apart,
+// one symbol every 384 samples at the digi seam's 12 kHz, and each character spread across a 64-symbol
+// Hadamard block. Cheapest of the three text receivers - sizeof(OlRx) is 4,296 bytes, and the compiled
+// object contributes 4,292 bytes of text and 132 of .bss - so the reason it is off by default is not RAM
+// but maturity: nothing has been heard off-air yet, only the synthesised grades.
+// Its latency is what an operator notices: a block is 64 symbols, which at 31.25 Bd is two seconds, and
+// five characters arrive at once when the block completes. Graded by "make -C support/digi olivia-stream":
+// 0.0 % character error from clean audio down to 12 dB below the noise, and 0.0 % against 2-, 8- and
+// 20-symbol RFI bursts falling inside a block. See support/digi/README.md.
+// #define USE_OLIVIA_PROCESSOR
+
+// The modes that print received text in place of the waterfall share one page and one drawer
+// (UiDriver_NavtexPutChar and friends). Named once here because the alternative was repeating this
+// disjunction at every drawing and dispatch site, with each new text mode having to be added to all of them.
+#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR) || defined(USE_OLIVIA_PROCESSOR)
+#define USE_DIGI_TEXT_PAGE
+#endif
 
 // OPTION
 #define USE_USBHOST

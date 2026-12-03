@@ -591,7 +591,7 @@ void UiDriver_TextMsgClear()
     ui_txt_msg_update = true;
 }
 
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+#ifdef USE_DIGI_TEXT_PAGE
 /* The page is NAVX's, and MFSK writes to it too: both modes produce a stream of decoded characters and
  * neither has the line structure that would make a different display worthwhile. The mode that wants it
  * is decided by is_demod_text_page() rather than by a second copy of the buffer and the drawer. */
@@ -886,10 +886,13 @@ void UiDriver_SetDigitalMode(uint8_t new_digital_mode)
 		return;
 	}
 
-	if ((new_digital_mode < DigitalMode_RTTY) || (new_digital_mode > DIGITAL_MODE_LAST))
+	if (!DigitalMode_IsCompiled(new_digital_mode))
 	{
-		// DigitalMode_None is the idle state, it never selects a modulation; neither does a mode whose
-		// receiver this build did not compile (see DIGITAL_MODE_LAST)
+		// DigitalMode_None is the idle state, and a mode whose receiver this build did not compile is
+		// not offerable either. Deliberately not a range compare against DIGITAL_MODE_LAST: that answers
+		// "is it at or below the top", and with USE_MFSK_PROCESSOR on and USE_HELL_PROCESSOR off, HELL
+		// is inside that range with no demodulator behind it.
+		new_digital_mode = DigitalMode_RTTY;
 		new_digital_mode = DigitalMode_RTTY;
 	}
 
@@ -1526,9 +1529,13 @@ void UiDriver_ModeSpecificDisplayClear(uint8_t dmod_mode, uint8_t digital_mode)
 			UiDriver_HellClear();
 			break;
 #endif
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+#ifdef USE_DIGI_TEXT_PAGE
 		case DigitalMode_MFSK16:
 		case DigitalMode_MFSK8:
+			UiDriver_NavtexClear();
+			UiSpectrum_InitCwSnapDisplay(false);
+			break;
+		case DigitalMode_OLIVIA:
 			UiDriver_NavtexClear();
 			UiSpectrum_InitCwSnapDisplay(false);
 			break;
@@ -1584,9 +1591,15 @@ void UiDriver_ModeSpecificDisplayPrepare(uint8_t dmod_mode, uint8_t digital_mode
 			UiDriver_HellClear();
 			break;
 #endif
-#if defined(USE_NAVTEX) || defined(USE_MFSK_PROCESSOR)
+#ifdef USE_DIGI_TEXT_PAGE
 		case DigitalMode_MFSK16:
 		case DigitalMode_MFSK8:
+			// the same argument as the HELL sheet, and the same reason the receiver is reinitialized by
+			// the audio seam rather than here: a page of the previous station's text over a new
+			// spectrum looks like a reception, and is not one
+			UiDriver_NavtexClear();
+			break;
+		case DigitalMode_OLIVIA:
 			// the same argument as the HELL sheet, and the same reason the receiver is reinitialized by
 			// the audio seam rather than here: a page of the previous station's text over a new
 			// spectrum looks like a reception, and is not one
@@ -7066,7 +7079,9 @@ void UiAction_ChangeDigitalMode()
 {
 	// the mode box cycles through the digital modes, leaving digital mode is done with the mode button
 	uint8_t new_digital_mode = ts.digital_mode;
-	incr_wrap_uint8(&new_digital_mode,DigitalMode_RTTY,DIGITAL_MODE_LAST);
+	// the stepping form rather than incr_wrap_uint8(): a build can have a mode inside that range whose
+	// receiver was not compiled, and the box must not stop on it
+	new_digital_mode = DigitalMode_NextCompiled(new_digital_mode);
 	UiDriver_SetDigitalMode(new_digital_mode);
 }
 

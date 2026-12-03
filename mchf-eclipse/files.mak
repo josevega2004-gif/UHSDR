@@ -101,6 +101,7 @@ drivers/audio/rtty.c \
 drivers/digi/sitor_rx.c \
 drivers/digi/hell_rx.c \
 drivers/digi/mfsk_rx.c \
+drivers/digi/olivia_rx.c \
 drivers/fs/fat32.c \
 drivers/audio/psk.c \
 drivers/audio/rb.c \

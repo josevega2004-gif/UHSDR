@@ -63,7 +63,7 @@ static SitorRx navtex_rx;
 #ifdef USE_MFSK_PROCESSOR
 #include "../digi/mfsk_rx.h"
 /* One instance for both members of the family.  They are the same receiver with a different tone
- * geometry, and 12,992 bytes each is not a pair the F407 has; switching MFSK16 to MFSK8 reinitializes
+ * geometry, and 8,372 bytes each is not a pair the F407 has; switching MFSK16 to MFSK8 reinitializes
  * the one object instead, which is also what a mode change should do to a receiver that had been
  * following a station on a different set of frequencies. */
 static MfskRx mfsk_rx;
@@ -1435,6 +1435,73 @@ static void AudioDriver_RxProcessor_Mfsk(float32_t * const src, int16_t blockSiz
 }
 #endif
 
+#ifdef USE_OLIVIA_PROCESSOR
+#include "../digi/olivia_rx.h"
+/* One instance, one geometry (32 tones at 31.25 Bd). The state is 4,296 bytes measured, less than MfskRx's
+ * 8,372, and there is no second member of the family to share it with. */
+/* Olivia asks this seam for the same three things MFSK asks for: the 12 kHz stream, the bank aimed so its
+ * first tone lands on OL_RX_BASE_HZ, and a keyup. The keyup matters more here than in MFSK - a Walsh block
+ * is sixty-four symbols and carries five characters, so the receiver has to know which of the sixty-four
+ * positions inside the block it is standing on, and nothing in the audio says so on its own. The carrier
+ * gate is the same one the MFSK seam uses: rise at once, decay over about a second and a half, and treat
+ * the envelope coming back up as the start of the station's counting.
+ *
+ * What the operator sees: the page stays empty for up to two seconds after lock, because a block is 64
+ * symbols at 31.25 Bd, and then five characters appear at once. That is the mode's structure, not a
+ * stall. */
+static OlRx olivia_rx;
+static uint8_t olivia_inited;
+static float olivia_hold;      // slow peak of the block energies: the carrier reference
+static uint8_t olivia_carrier; // and whether this block is above half of it
+
+static void AudioDriver_RxProcessor_Olivia(float32_t * const src, int16_t blockSize)
+{
+    if (!olivia_inited)
+    {
+        OlRx_Init(&olivia_rx, 12000.0f, OL_RX_BASE_HZ);
+        olivia_inited = 1;
+        olivia_hold = 0.0f;
+        olivia_carrier = 0;
+        UiDriver_NavtexClear();
+    }
+
+    float peak = 0.0f;
+    for (uint16_t idx = 0; idx < blockSize; idx++)
+    {
+        const float v = src[idx] < 0.0f ? -src[idx] : src[idx];
+        if (v > peak) peak = v;
+    }
+    if (peak > olivia_hold) olivia_hold = peak;
+    else olivia_hold -= olivia_hold * (1.0f / 40.0f);
+    const uint8_t on = (olivia_hold > 100.0f) && (peak > 0.5f * olivia_hold);
+    if (on && !olivia_carrier)
+    {
+        // a keyup: the first block of what follows is the transmitter's block zero
+        OlRx_Keyup(&olivia_rx);
+        UiDriver_NavtexClear();
+    }
+    olivia_carrier = on;
+
+    for (uint16_t idx = 0; idx < blockSize; idx++)
+    {
+        // as in MfskRx_Sample: one sample can finish a block and make five characters available at once,
+        // which is what the receiver's own queue and the GetChar loop are for
+        if (OlRx_Sample(&olivia_rx, src[idx]))
+        {
+            int ch;
+            while ((ch = OlRx_GetChar(&olivia_rx)) >= 0)
+            {
+                UiDriver_NavtexPutChar((char) ch);
+            }
+        }
+    }
+    UiDriver_NavtexStatus((uint8_t) OlRx_Locked(&olivia_rx),
+                          OlRx_Confidence(&olivia_rx),
+                          (uint32_t) olivia_rx.characters);
+    UiDriver_NavtexTune(OlRx_TuneHz(&olivia_rx));
+}
+#endif
+
 #ifdef USE_HELL_PROCESSOR
 /* Seven pixels make a column, in the order the transmitter keys them: bit 0 is the top row of the
  * glyph.  That grouping is the only assembly done here on purpose.  Six columns make a character, but
@@ -2679,6 +2746,14 @@ static void RxProcessor_DemodAudioPostprocessing(float32_t (*a_buffer)[AUDIO_BLO
         if (is_demod_mfsk())
         {
             AudioDriver_RxProcessor_Mfsk(a_buffer[0], blockSizeDecim);
+        }
+#endif
+
+#ifdef USE_OLIVIA_PROCESSOR
+        if (is_demod_olivia())
+        {
+            // the same 12 kHz stream, inside the same sampleRateDecim guard as the other text modes
+            AudioDriver_RxProcessor_Olivia(a_buffer[0], blockSizeDecim);
         }
 #endif
 
