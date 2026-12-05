@@ -6411,13 +6411,15 @@ static int selftest(void)
     return failures ? 1 : 0;
 }
 
+int iqi_cmd(int argc, char** argv);
+
 int main(int argc, char** argv)
 {
     const char* what = argc > 1 ? argv[1] : "test";
     // every mode that feeds the modem goes through the receiver's AGC, so it is set up once, before
     // any case. The *-wav verbs are left out on purpose: they decode a recording that already went
     // through a receiver's AGC, and running it through a second one would not be the radio's path.
-    if (strcmp(what, "mode-id") && strcmp(what, "rtty-wav") && strcmp(what, "rtty-align") && strcmp(what, "align-check")
+    if (strcmp(what, "iqi") && strcmp(what, "mode-id") && strcmp(what, "rtty-wav") && strcmp(what, "rtty-align") && strcmp(what, "align-check")
         && strcmp(what, "rtty-trace") && strcmp(what, "tx-check") && strcmp(what, "wefax")
         && strcmp(what, "navtex") && strcmp(what, "hell") && strcmp(what, "hell-stream")
         && strcmp(what, "mfsk16")
@@ -6457,6 +6459,7 @@ int main(int argc, char** argv)
     if (!strcmp(what, "olivia")) return olivia_table();
     if (!strcmp(what, "floors-2k5")) return floors_2k5();
     if (!strcmp(what, "floors-2k5-check")) return floors_2k5_check();
+    if (!strcmp(what, "iqi")) return iqi_cmd(argc - 1, argv + 1);
     // name the mode from the shape of the file, before any decoder is asked to like it
     if (!strcmp(what, "mode-id") && argc > 2) return mode_id(argv[2]);
     if (!strcmp(what, "gate-check")) return gate_check();

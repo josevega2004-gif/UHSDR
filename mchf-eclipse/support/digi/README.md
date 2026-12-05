@@ -18,6 +18,9 @@ make -C support/digi floors-2k5 # the MFSK16, MFSK8 and Olivia floors over a sha
 make -C support/digi floors-2k5-check # the points this file quotes, measured again and checked
                           # (CI, about 15 s)
 make -C support/digi record-check # the five non RTTY modes reading a WAV with a long lead
+make -C support/digi iqi     # is the analogue image leak flat across the passband or a curve, and
+                          # how many complex conjugate-branch taps a curve would need (ceilings)
+make -C support/digi iqi-check # the four checks that grade the iqi model and its solver (CI)
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -3379,13 +3382,99 @@ MFSK's spacing, not about a law.
 
 ### What it still lacks
 
-No radio has ever heard it. There is no `USE_OLIVIA_PROCESSOR`, no entry in `radio_management.h`, no
-audio driver hook and no spectrum markers, because none of it was needed to grade the receiver and because
-a mode of the radio needs a panel story before it needs a decoder: at 31.25 Hz spacing and one tone a
-symbol, Olivia wants a tuning needle that reads a flat-topped spectrum, which the leakage asymmetry in
-`OlRx_TuneHz` was calibrated on a comb and does not do. It wants the `olivia_geom_t` treatment the MFSK
-pair got, since the variants worth having on a 12 kHz stream are 16 tones at 512 symbols and 8 at 1024, and
-a block that long is a different trade in memory and in patience - thirty-two seconds before the first
-character. And `heard`, the tone-dominance indicator the panel lights, reads 4.1 % at twelve decibels below
-the noise while the text comes back perfect, so it needs the same relative treatment the straddle detector
-got before it can be trusted on screen.
+It has had the panel integration (`cd8a144c`): `USE_OLIVIA_PROCESSOR`, `DigitalMode_OLIVIA`, the `OLIV`
+label, spectrum markers over the bank span and the `audio_driver.c` receiver seam, so the radio will run
+it. What it has not had is a radio: no off-air transmission has been decoded, and every number in the
+tables above came from a signal this bench generated. Three things are still open.
+
+The variants worth having on a 12 kHz stream are 16 tones at 512 symbols and 8 at 1024, and a block that
+long is a different trade in memory and in patience - thirty-two seconds before the first character - so
+`olivia_geom_t` has to be widened before the panel offers a choice. `heard`, the tone-dominance indicator
+the panel lights, reads 4.1 % at twelve decibels below the noise while the text comes back perfect, so it
+needs the same relative treatment the straddle detector got before it can be trusted on screen. And the
+seam inherits MFSK's block size, which was chosen for MFSK's symbol rate; the decimation and the queue
+depth want re-deriving once anyone has listened to it.
+
+
+## Is the -48 dB image limit a number, or is it a curve? `make iqi`
+
+The question aimed at the whole point of the filter, and it was a fair one: the convolution paths
+measure -110 dB of image rejection on the bench, while quadrature mixers like the SA612 are quoted at
+-40 to -45 dB and this radio's per-band manual alignment gets to about -48 dB. Two numbers in series
+sum to the worse of them, so -48 dB against -110 dB gives -48.00 dB: for the opposite sideband the
+digital depth buys nothing, and that is worth saying out loud instead of printing -110 in a table and
+letting it mean more than it does.
+
+What the argument does not touch is the *adjacent* case. A station 3-4 kHz away in the same sideband
+never uses the mirror path, so nothing about I/Q balance protects against it and all of its rejection
+is the filter's stopband; and this FIR sits in front of the AGC and in front of the spectrum display,
+both of which read its output. Those are two different ceilings and the tables above had been mixing
+them until someone asked which one binds.
+
+`iqi.c` answers the question that decides whether extra taps are worth anything at all: **is that
+-48 dB flat across the audio band, or is it a curve?** The firmware can only fix a flat leak. Both
+correctors in `AudioDriver_RxHandleIqCorrection` are frequency-flat by construction: the automatic
+branch applies `q += M_c1*i` then `i *= M_c2` (Moseley & Slump 2006, cited in the source), and the
+manual branch mixes from `iq_adjust[]`, which is indexed by the *RF* frequency (3.6/14.1/21.1/28.1/
+29.65 MHz, linearly interpolated) so at any tuned frequency it holds one value across the passband.
+Neither can follow the leak with frequency.
+
+### How to read it, because it is not a prediction
+
+Worst opposite-sideband image in the SSB voice band, 300-2700 Hz, dB relative to the wanted tone. K is
+the number of complex taps on the conjugate branch (`y' = y + sum_k h_k conj(y[n-k])`), fitted by
+least squares over the same band the residual is then reported on:
+
+| impairment | no correction | K=1 | K=2 | K=4 | K=8 |
+|---|---|---|---|---|---|
+| analytic static, -48 dB (gain split, no shaping) | -40.7 | **-226.7** | -213.3 | -190.2 | -163.9 |
+| analytic static, quadrature error only | -51.4 | **-237.4** | -223.9 | -200.8 | -174.5 |
+| -48 dB static behind shared 30 kHz lowpasses | -40.4 | -59.3 | -71.5 | -94.3 | -122.3 |
+| post-mixer corners 2 % apart | -58.0 | -64.9 | -76.0 | -98.0 | -125.7 |
+| post-mixer corners 10 % apart | -44.7 | -51.6 | -62.8 | -84.8 | -112.5 |
+| 1 us delay difference between I and Q | -41.4 | -48.4 | -59.6 | -81.5 | -109.2 |
+| 3 us delay difference | -31.9 | -38.9 | -50.4 | -72.6 | -100.3 |
+| -48 dB static + 2 % corner mismatch | -40.0 | -55.7 | -67.5 | -90.0 | -117.9 |
+
+They are **ceilings, not algorithms**: the taps are fitted with P(f) and Qc(f) known exactly, so no
+estimator - blind, adaptive, or made with a signal generator - can beat the column it is in. The same
+table over 300-4800 Hz (the digimode path) prints beside it and every cell is 5 to 8 dB worse, which
+is the top of the band talking.
+
+### What came out, in the order it matters
+
+**For a mixer's quadrature error one tap is already the optimum, and adding taps makes it worse.** A
+static mismatch with no shaping is annihilated to -227 dB by K=1, then degrades: -213, -190, -164 dB,
+as the extra degrees of freedom fit nothing. Self-check 2 pins this. So for the mechanism the -48 dB
+is normally blamed on, the scalar the radio already runs is the right instrument and there is nothing
+left to buy.
+
+**The tap count is set by the analogue chain's own response, not by the size of the mismatch.** The
+same error amplitude, with both branches behind a shared 30 kHz lowpass, stops at -59 dB for K=1 and
+needs eight taps to reach -122. That is not the mismatch growing, it is the algebra: the correction
+solves `sum_k h_k e^{jk psi} = -Qc/conj(P)`, and the conjugation puts `1/conj(H(f))` on the right hand
+side, so a "few taps" also has to equalise the entire common response of the post-mixer chain. Anyone
+offering 2-4 taps for frequency-dependent imbalance should be asked what that chain's group delay is
+in samples, because that is the order this table says it takes.
+
+**A genuine slope does gain roughly 11-13 dB a tap** in the voice band (rows 4-7: -58, -65, -76, -98,
+-126 dB for 2 % corner mismatch), and a sloped leak's worst in-band point sits 15-25 dB below its
+mid-band value, which is exactly what a scalar averages away. The cost is linear and small: one complex
+tap is 4 multiplies and 2 adds a sample, 0.064 % of the F407 at 12 kHz and 0.26 % at 48 kHz on the
+1.5 cycles-per-operation model the filter tables use.
+
+**None of it is a claim about this radio yet**, and the self-checks are not a substitute for that. The
+30 kHz corner stands in for "the post-mixer chain" rather than for measured components; the model has
+no drift in it, and a mismatch that wanders with temperature in ten seconds defeats any coefficients,
+flat or sloped; and no estimator is in the loop, so the table says what could be reached, not what
+would be.
+
+### The measurement that settles it, and it needs the radio
+
+Sweep one CW tone from 300 Hz to 4.5 kHz offset at a fixed tuned frequency and read the opposite
+sideband product against offset. Flat means the leak is the mixer and the existing scalar already
+handles it - the first two rows went to round-off. Sloped means the ceilings above apply, and the
+slope says whether the correction wants 2 taps or 8. One tuned frequency answers the question. Taking
+it at several RF bands afterwards is what tests `iq_adjust[]`'s assumption that the mismatch depends
+on the tuned frequency rather than on the audio offset, which is the assumption this whole section is
+about.

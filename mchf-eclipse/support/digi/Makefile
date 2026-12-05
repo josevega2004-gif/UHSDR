@@ -37,7 +37,7 @@ LIBDIR   = $(AUDIO)
 SHIM     = shim
 
 BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o mfsk8.o \
-             mfsk_common.o olivia.o softdds_host.o
+             mfsk_common.o olivia.o softdds_host.o iqi.o
 DIRDIR   = ../../drivers/digi
 FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o mfsk_rx.o olivia_rx.o
 
@@ -251,6 +251,15 @@ oracle-check:
 	@command -v python3 >/dev/null 2>&1 || { echo "FAIL  python3 is needed for capture/websdr_capture.py"; exit 1; }
 	@node capture/decode_oracle.js --self-test
 	@python3 capture/websdr_capture.py --self-test
+
+# is the opposite-sideband leak a constant or a curve across the passband, and how many complex
+# taps on the conjugate branch would it take to flatten it. Least-squares ceilings, no estimator:
+# see iqi.c for what the numbers are allowed to mean. Needs no radio and no ARM toolchain.
+iqi: digi_bench
+	@./digi_bench iqi
+
+iqi-check: digi_bench
+	@./digi_bench iqi --self-test
 
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
