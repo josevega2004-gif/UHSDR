@@ -132,7 +132,7 @@ def band_report(fs, e, em, z, label=""):
     clean = (lvl - smooth) < 0.5          # drop spurs, which are real signals and fake a leak
     rho = rho_from(e, em, z)
     print("%s  %d bins, %.0f%% clean" % (label, nfft_bins, 100.0 * clean.mean()))
-    print("   band Hz          coherent      per-bin median   arg(ab)   bins")
+    print("   band Hz          coherent      per-bin median   arg(ab)   mean power   bins")
     for lo, hi in ((200, 1000), (1000, 2000), (2000, 4000), (4000, 8000),
                    (8000, 16000), (16000, 23900), (200, 23900)):
         m = (fb >= lo) & (fb < hi) & clean
@@ -140,9 +140,12 @@ def band_report(fs, e, em, z, label=""):
             continue
         q = abs(z[m].sum()) ** 2 / max((0.5 * (e[m] + em[m])).sum() ** 2, 1e-300)
         coh = 10 * np.log10(max(_r(q), 1e-30))
-        print("   %5d-%5d      %7.1f dB      %7.1f dB     %7.1f    %4d"
+        # the mean power is the contamination check: a band that sits above its neighbours is
+        # carrying a signal or interference, and its leakage figure is not the radio's
+        pw = 10 * np.log10((0.5 * (e[m] + em[m])).mean() + 1e-30)
+        print("   %5d-%5d      %7.1f dB      %7.1f dB     %7.1f    %7.1f dB   %4d"
               % (lo, hi, coh, 20 * np.log10(np.median(rho[m]) + 1e-30),
-                 np.degrees(np.angle(z[m].sum())), m.sum()))
+                 np.degrees(np.angle(z[m].sum())), pw, m.sum()))
     return fb, clean, rho
 
 
