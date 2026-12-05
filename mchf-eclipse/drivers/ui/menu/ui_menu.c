@@ -2861,7 +2861,10 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         break;
 
     UI_MENU_CONFIG_IQ_RX_ADJ(80M)
+    UI_MENU_CONFIG_IQ_RX_ADJ(20M)
+    UI_MENU_CONFIG_IQ_RX_ADJ(15M)
     UI_MENU_CONFIG_IQ_RX_ADJ(10M)
+    UI_MENU_CONFIG_IQ_RX_ADJ(10M_UP)
 
 #define UI_MENU_CONFIG_IQ_TX_ADJ(bandName) \
     case CONFIG_##bandName##_TX_IQ_GAIN_BAL: \

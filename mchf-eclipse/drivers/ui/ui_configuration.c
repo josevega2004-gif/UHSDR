@@ -356,7 +356,10 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_Int32_16 | Calib_Val, EEPROM_RX_IQ_##bandName##_PHASE_BALANCE,&iq_adjust[IQ_##bandName].adj.rx.phase,IQ_BALANCE_OFF, MIN_IQ_PHASE_BALANCE, MAX_IQ_PHASE_BALANCE},
 
     UI_C_RX_IQ_ADJ(80M)
+    UI_C_RX_IQ_ADJ(20M)
+    UI_C_RX_IQ_ADJ(15M)
     UI_C_RX_IQ_ADJ(10M)
+    UI_C_RX_IQ_ADJ(10M_UP)
 
     { ConfigEntry_UInt8 | Calib_Val, EEPROM_SENSOR_NULL,&swrm.sensor_null,SWR_CAL_DEFAULT,SWR_CAL_MIN,SWR_CAL_MAX},
     { ConfigEntry_UInt8, EEPROM_PWR_METER_DISP,&swrm.pwr_meter_disp,0,0,1},

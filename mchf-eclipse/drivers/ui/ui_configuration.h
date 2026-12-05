@@ -656,9 +656,22 @@ uint16_t    UiConfiguration_SaveEepromValues(void);
 #define EEPROM_RTTY_SHIFT_IDX                       387     // RTTY shift, changed by Encoder 2 in RTTY
 #define EEPROM_RTTY_SPEED_IDX                       388     // RTTY speed, changed by Encoder 1 in RTTY
 #define EEPROM_PSK_SPEED_IDX                        389     // PSK31 speed, changed by Encoder 1 in BPSK
+
+/* The RX side stored a per-band quadrature trim for 80 m and 10 m only, while iq_adjust[] carries
+ * five anchors at 3.6/14.1/21.1/28.1/29.65 MHz. The three that had no stored value could not be
+ * written at all: AudioManagement_CalcAdjustInFreqRangeHelperNew() copies a set neighbour across an
+ * interval rather than interpolating towards an unset one, so an 80 m trim was applied flat up to
+ * 14.1 MHz and everything from 14.1 to 21.1 MHz received no correction at all. These six words give
+ * 20 m, 15 m and 10 m+ the storage the TX side has always had, without adding a table entry. */
+#define EEPROM_RX_IQ_20M_GAIN_BALANCE               416
+#define EEPROM_RX_IQ_20M_PHASE_BALANCE              417
+#define EEPROM_RX_IQ_15M_GAIN_BALANCE               418
+#define EEPROM_RX_IQ_15M_PHASE_BALANCE              419
+#define EEPROM_RX_IQ_10M_UP_GAIN_BALANCE            420
+#define EEPROM_RX_IQ_10M_UP_PHASE_BALANCE           421
 /* 390 was the first free word; the filter path memories moved here from 297, where they overlapped
  * the single value ids, so the number of entries the stored configuration covers grows with it. */
-#define EEPROM_FIRST_UNUSED                         416		// change this if new value ids are introduced, must be correct at any time
+#define EEPROM_FIRST_UNUSED                         422		// change this if new value ids are introduced, must be correct at any time
 // the CI configuration upgrade check (make config-upgrade-check) fails if an entry id is not
 // below this number, so a missing bump here cannot pass unnoticed
 
