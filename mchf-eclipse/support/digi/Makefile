@@ -278,6 +278,28 @@ iqi-noise: digi_bench
 iqi-dilute: digi_bench
 	@./digi_bench iqi-est --dilute
 
+# the same questions, asked of a recording instead of a model. iqwav.py is the one implementation of
+# the statistic - two scratch scripts got the conjugate wrong and returned a plausible -50 dB, so the
+# self-test runs four mismatches of known size and shape through the code that reads a WAV, including
+# two made of mirror-path delay whose curves must null at fs/4 and fs/12. Needs no radio and no ARM
+# toolchain, and refuses any capture whose two channels are the same file.
+iqwav-check:
+	@command -v python3 >/dev/null 2>&1 || { echo "FAIL  python3 is needed for iqwav.py"; exit 1; }
+	@python3 iqwav.py --self-test
+
+# one capture: the leak per band, with the band power beside it (a band sitting above its neighbours
+# is carrying a signal, and its leakage figure is not the radio's), then the curve against the ceiling
+# a single constant could reach
+iqwav-curve:
+	@test -n "$(FILE)" || { echo "usage: make -C support/digi iqwav-curve FILE=capture.wav"; exit 1; }
+	@python3 iqwav.py --curve $(FILE)
+
+# two captures of the same band, corrector off then on: prices the correction the radio runs, and
+# shows whether the change it makes is the one flat complex number the arithmetic says it must be
+iqwav-pair:
+	@test -n "$(OFF)" -a -n "$(ON)" || { echo "usage: make -C support/digi iqwav-pair OFF=off.wav ON=on.wav"; exit 1; }
+	@python3 iqwav.py --pair $(OFF) $(ON)
+
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
 

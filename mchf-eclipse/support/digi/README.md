@@ -3652,8 +3652,12 @@ so `|b/a|`, the rejection at that frequency, falls out of the correlation betwee
 scalar per frequency, from the noise floor.
 
 What it cannot give is the *phase* of `b/a`: `arg(a)` is unobservable per bin, so `arg(b/a)` is free.
-That is enough to answer the question the CW sweep exists for - flat or sloped - and it leaves the
-complex value at one frequency to a tone.
+That was written before the `iqwav.py` self-test was extended, and it is half wrong: the statistic
+is also symmetric in the two bins it pairs, so what comes back is `[b(f) + b(-f)]/2`, the **even part**
+of the leak. A leak that differs from its own even part - which is what a mirror-path delay does - reads
+as a curve with nulls in it while the image rejection underneath never moves. So this method answers
+"flat or sloped" only for the even part, and the flat half of that question is still the CW sweep's.
+See "The curve is the even part of the leak" below for the size of the effect and what survives it.
 
 | noise averaged | floor (flawless chain) | flat -48 dB | -48 dB + 2 % corners | 1 µs skew |
 |---|---|---|---|---|
@@ -3706,3 +3710,189 @@ being diluted by its own receiver.
 A 290 K termination is a cold source next to an antenna on 40 m, which is why the run wants maximum RF
 gain; the front end's own noise is fine, because it is generated before the mismatch and passes through
 the QSD like any other signal.
+
+
+## The captures never measured the corrector, and now one does
+
+Every I/Q recording this tree graded before tonight was taken *upstream* of the correction. In
+`AudioDriver_RxProcessor` the USB copy is made from `src` at the top of the function, while
+`AudioDriver_RxHandleIqCorrection` runs tens of lines later on `adb.iq_buf`. So the stream handed to
+the host is the front end as the mixer and the IF chain produced it, and the reason "I/Q auto
+correction on" has never changed the shape of a recording is that nothing between the corrector and
+the USB socket was ever being recorded. Either fact alone is fine; the mistake was quoting one while
+measuring the other.
+
+`-DUSE_IQ_USB_TAP_POST_CORRECTION` moves the `UsbdAudio_PutSample` pair to after the corrector and
+drops the raw copy, so one image serves both halves of the comparison: with auto correction off and
+the manual trims unset the new block is the raw path to within the rounding of the float buffers, and
+with it on the same file carries whatever the corrector did. `lrintf` replaces the truncating cast the
+raw path uses, and the samples are clamped rather than assumed to fit, because a corrector with a
+mis-aimed coefficient can step outside +/-32767 on a peak. Measured on the same tree either side of
+the macro, with the intervening commits behind both: text 377,617 to 377,817 bytes, `.bss` unchanged
+at 93,980, `fw-mchf-iqpost.bin` 380,120 bytes against 379,920. The per-translation-unit figure is
+smaller, +68 bytes of `audio_driver.o` at `-O2` with `-flto` off, because the single-file number
+cannot show the `lrintf` call the block introduces. The sample-rate cost is two branches over 32
+samples per block, which the block has room for.
+
+`make iqwav-pair OFF=off.wav ON=on.wav` grades the corrector from two captures of the same band noise,
+and it works through the property that makes this measurable at all: whatever the corrector is, it is
+one complex constant across the passband, so the difference between the two files' leaks must be that
+constant and nothing else. Measured on an RS-918, 40 m, 300 s per file, taken 16:17 and 16:25, same
+settings apart from the correction:
+
+```
+applied G   = 0.0552 at -147 deg  (-25.2 dB)
+coherent leak 0.0400 at -34 deg (-28.0 dB) -> amplitude 138 % of the amount a flat scalar can use,
+                                             and the phase is +67 deg off
+residual after subtracting G, as one constant: -42.5 dB, i.e. 14 dB below the leak
+band Hz        leak off   leak on (meas)   leak on (pred = off + G)
+ 1000- 2000       -27.0        -29.2              -29.0
+ 2000- 4000       -22.0        -26.0              -26.3
+ 4000- 8000       -23.4        -26.4              -26.3
+```
+
+Four things come out of that table, and the last is the one that was not expected.
+
+**The tap is where the build says it is.** The change the corrector makes is one flat complex number
+to within 14 dB of the leak being corrected. Had the capture still been taken upstream, the two files
+would not differ in this statistic at all, and `G` would have come out at the estimator's own scatter
+instead of 14 dB below the signal.
+
+**The convention in `iqwav.py` is the convention in the firmware.** The predicted column is
+`b_off + G`, a cancellation: put the conjugate on the wrong side of it anywhere - in the estimator, in
+the leak, or in the sign of `G` - and it becomes an addition and lands tens of dB away. The largest
+disagreement between predicted and measured is 0.3 dB, on three bands, from independent noise
+realisations eight minutes apart.
+
+**It over-shoots and mis-aims.** The converged scalar is 138 % of the amplitude a flat correction can
+use and 67 degrees off in phase - which is why the delivered figure is 2 to 4 dB rather than more.
+The Moseley form is not the wrong branch; its converged value is not the best constant on this band.
+
+**And it is nevertheless within half a decibel of the ceiling for any constant at all**, which is
+what makes the overshoot worth writing down rather than fixing. The same pair, measured for what a
+scalar can and cannot reach (`make iqwav-curve FILE=...`), over 300-8000 Hz. `--cycles` on the
+corrected file gives the whole-band coherent figure over eight independent 38 s segments as
+-30.5 -30.0 -30.1 -30.1 -29.8 -29.8 -30.0 -29.9 dB, a spread of 0.76 dB, so the number below is the
+quadrature and not a passing station:
+
+| capture | leak, median per bin | leak, rms | the best possible constant leaves |
+|---|---|---|---|
+| corrector off | -23.2 dB | -23.1 dB | **-25.1 dB** |
+| corrector on | -25.3 dB | -24.7 dB | -25.1 dB |
+
+The incoherent part is identical in both rows, to a tenth of a dB. Turning the correction on removed
+the coherent part and nothing else, which is what a flat scalar does, and the residue it leaves is
+what no constant can remove: two thirds of a dB, at 40 m, on this radio, separates the shipped
+correction from the best fixed complex number anyone could dial in. So the overshoot and the phase
+error above are not a bug to chase - they partly cancel, and there is nothing left for a constant to
+win. If more rejection is available on this band it is in taps, which is the other finding.
+
+
+## The curve is the even part of the leak, so it cannot size an equaliser
+
+`Z(f) = E[Y(+f) Y(-f)]` pairs two bins, and pairs them symmetrically: `Z(f) = Z(-f)` whatever the
+receiver is doing. Working the widely-linear front end through it,
+
+    Z(f) = [ A(f) B(-f) + B(f) A(-f) ] sigma^2        E(f) = (|A(f)|^2 + |B(f)|^2) sigma^2
+
+so for A = 1 what comes back is `[b(f) + b(-f)] / 2`, the **even part** of the leak, not `b(f)`. For a
+leak that is flat in frequency - a mixer's gain and phase imbalance, which is the mechanism the -48 dB
+figure is always blamed on - even part and value are the same number, and every flat figure in this
+file is the real thing. For a leak that varies because the conjugate arm contains *delay*, they are
+not: a delay of D samples has `b(f) = c e^{-j 2 pi f D / fs}`, whose even part is `c cos(2 pi f D /
+fs)`, which nulls at `fs / (4D)` - 12 kHz for one sample at 48 kHz, 4 kHz for three - while the image
+rejection there stays exactly c.
+
+That distinction is the whole difference between "this wants equalising" and "this does not", and the
+band-noise measurement cannot make it. `make iqwav-check` runs four synthetic mismatches through the
+measuring code, two flat and two made of delay, and grades both halves of the claim: the flat rows
+must show no structure anywhere, the delay rows must show a null of the predicted depth at the
+predicted frequency (`|cos|` medians over the window, capped by the estimator's own floor, because the
+bins either side of a null are not null), and if either assertion breaks the pairing or the frequency
+grid in `spectra()` has moved:
+
+```
+  flat, phase only        image -30.5 dB, curve -29.2 dB below 1.5 kHz, -29.5 dB at 12.0 kHz ok
+  mirror delay, 1 sample  image -30.6 dB at every offset; curve -29.9 dB below 1.5 kHz,
+      null at 12.0 kHz = fs/4D: -9.8 dB down, predicted -11.3 dB (floor allows -11.3) ok
+      deepest of the fs/4, fs/12, fs/20, fs/28 windows is fs/4 -> ok
+  mirror delay, 3 samples image -30.9 dB at every offset; curve -33.8 dB below 1.5 kHz,
+      null at 4.0 kHz = fs/4D: -5.5 dB down, predicted -7.4 dB (floor allows -7.4) ok
+```
+
+A one-sample mirror-path delay is therefore worth 10 dB of fake slope at the top of the band, which is
+about the size of every slope difference the 40 m and 10 m tables have been arguing about.
+
+An earlier version of this section printed a column of K-tap ceilings against that curve, fitted on one
+half of a capture and scored on the other. It is gone, and the reason is worth more than the table was,
+because it is the general form of the mistake. Taps are fitted over the passband - 300 to 4800 Hz,
+which is what the mode cares about - and a `sum_k h_k conj(y[n-k])` filter does what it likes outside
+that window, because nothing was measured there. `make iqwav-check` prints the grid for both bases: the
+symmetric one noise justifies (taps at `+/-k`, so `G` is real and even) and the one-sided causal form an
+implementation would actually use. On a one-sample mirror delay whose image is -30.6 dB at every offset:
+
+| kmax, symmetric | sum \|a\| | curve says | true image at 2 kHz | true image at 12 kHz |
+|---|---|---|---|---|
+| before | - | -31.0 dB | -30.6 | -30.6 |
+| 0 (a constant) | 0.027 | -40.6 dB | -41.5 | **-27.9** |
+| 1 | 0.075 | -41.6 dB (floor) | -42.7 | -24.3 |
+| 2 | 3.6 | -40.7 dB (floor) | -43.0 | +1.2 |
+| 4 | 1.5e3 | -41.1 dB (floor) | -42.2 | +41.5 |
+| 8 | 7.6e9 | -29.8 dB | -44.3 | +150.3 |
+
+The reported curve sits at the estimator's floor for every row from 0 to 4 - which from here is what
+"cancelled" looks like - and in the 2 kHz column the image really does go with it, 12 dB of genuine
+improvement for a pair of taps on a leak that was never flat to begin with. Eight kilohertz above the
+fitted band the same filters take -30.6 dB to +1.2, then +41.5, then arithmetic. The one-sided columns
+do the same and worse: at kmax=4 the *reported* curve reads -9.8 dB, so outright failure, because that
+basis is not even in f and is free to cancel at -f while adding at +f.
+
+The mechanism is conditioning, and the flat row makes it visible without needing any delay argument at
+all: fitting a *constant* -30.5 dB leak with `kmax=2` symmetric coefficients, summing to 3.6 against a
+leak of 0.03, leaves the curve at the floor and puts **+1.5 dB of image at 12 kHz**. Over a 4.5 kHz
+window of a 48 kHz stream the design matrix of `cos(2 pi f k / fs)` for `k` up to eight has condition
+number 8.0e12 (1.7e3 at two taps, 1.4 over the whole band), and the window offers about 1.7
+independent numbers to a fit asking for 18. The same fit on the real 40 m capture, where the leak is
+0.064, produced tap pairs summing to 22 at kmax=2, 4.1e4 at kmax=4 and 2.8e10 at kmax=8. Held-out scoring does not rescue it either, which was the earlier
+version's defence: the two halves share the same blindness, so a fit that spends its freedom outside
+the fitted band validates against the other half of the capture and still damages the receiver.
+
+What survives the discovery, and what does not:
+
+* The scalar ceiling survives, and it is the number the last section turned on. Coherence is a property
+  of the even part; a constant only reaches the even part; and the constant that is optimal against the
+  measured curve *is* optimal against the leak's own even part. So `-25.1 dB left` is a bound on flat
+  correction whether or not the real `b(f)` has a hidden half, and it errs the useful way. On the
+  synthetic cases the residual one constant leaves comes out -38.7 dB from the curve for a flat leak
+  whose true residual is far below the estimator's floor, and the same -38.7 dB for a one-sample delay
+  whose true residual is -45.9 dB. The curve never flatters the scalar in either case. What it does
+  hide is the size of the win: a constant fitted to a delay leak reports 9.6 dB of curve and moves the
+  real image at 12 kHz from -30.6 dB to -27.9 dB. So the ceiling is sound, and what it says is that a
+  constant has somewhere near -25 dB to get to on 40 m and the radio is already standing on it.
+* Tap counts do not survive. `iqi.c` gives ceilings of -98 and -126 dB for four and eight taps on a
+  *modelled* sloped leak; whether this radio's leak is that kind of slope, or a delay imitating one, or
+  flat, is open, and no length of band-noise capture closes it: the table above is what confidence
+  bought at 12 kHz. What closes it is the CW tone sweep, which is the section's own proposal - a tone
+  measures `b(f)` and not its even part, because the wanted signal fixes `arg(a)` per bin, which is
+  exactly the datum noise lacks. It also grades any number of taps for real, by injecting them, rather
+  than by fitting them to a curve half of which noise cannot see.
+* Both 40 m files are ~-80 dBFS with the noise figure of a quiet band, so the dilution caveat from
+  `make iqi-dilute` applies to the absolute level here: what was in front of the QSD was not recorded
+  for these two takes, and a measured leak is real while a null is not evidence.
+
+Three things follow, in the order they are worth doing.
+
+1. **The CW tone sweep**, which the section that opened this question proposed and nothing has
+   displaced: one fixed tuned frequency, tone offset stepped 300 Hz to 4.5 kHz, opposite-sideband
+   product read against offset. That measures `b(f)` outright - the wanted signal fixes `arg(a)` per
+   bin, which is the one datum band noise cannot supply - and it is what says whether the -24 dB on 40 m
+   and 10 m is flat, is a slope, or is a delay pretending to be one.
+2. **A pair on each trimmed band**, with the manual trims as the third state: the raw and post-
+   correction taps no longer need two images, so `off / auto / manual` is three captures through one
+   build. It also finally tests `iq_adjust[]`'s assumption that the mismatch tracks the *tuned*
+   frequency rather than the audio offset, which is what the anchors for 20 m, 15 m and 10 m were added
+   to explore and have never been able to, while the recording was taken upstream of them.
+3. **A recorded source level beside every future capture.** These two files came in at -80 dBFS with no
+   note of whether the front-end attenuator followed them, so the dilution bound from `make iqi-dilute`
+   is stated as unquantified rather than applied. One line in a filename, or the attenuator readout in
+   the same screenshot, converts that caveat into a number.

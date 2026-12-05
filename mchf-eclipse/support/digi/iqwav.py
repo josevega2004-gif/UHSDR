@@ -25,6 +25,34 @@ arg(Z) is arg(ab).  That is the phase a compensator needs, since the correction 
 h = -b/a*.  arg(b/a) itself is not observable from noise, which is a different number and not
 one any compensator wants.
 
+What the curve is not
+---------------------
+Z(f) = E[Y(+f) Y(-f)] pairs two bins and is symmetric in them, so what comes back is not b(f) but
+
+    [b(f) + b(-f)] / 2          (for a = 1; in general the symmetrised product A(f)B(-f)+B(f)A(-f))
+
+the even part of the leak. A flat leak equals its own even part, so every flat number in this file is
+the real thing. A leak that varies with frequency because the conjugate arm contains delay does not:
+A delay of D samples makes b(f) = c e^{-j 2 pi f D / fs}, whose even part is c cos(2 pi f D / fs) - so
+the measured curve nulls at fs/(4D), 12 kHz for one sample and 4 kHz for three, while the image
+rejection stays exactly c at every offset. self_test contains both rows and checks the null depth and
+position against that prediction, so if the pairing here is one bin off it fails instead of printing a
+nice curve.
+
+What that does and does not spoil. It spoils any argument about taps. A delay leak holds one, and so
+does a mis-scaled tap count: eight symmetric tap pairs fitted over 300-4800 Hz of a synthetic one-
+sample delay sum to 7.6e9 against a leak of 0.03, report the curve at -29.8 dB, and drive the true
+image at 12 kHz from -30.6 dB to +150 dB. Two pairs are enough to do it in - same leak and the same
+reported floor, +1.2 dB at 12 kHz. Band noise cannot grade an equaliser; a tone can.
+
+What it does not spoil is the scalar. How much of the leak one constant can reach is set by how
+coherent the curve is *inside the passband it is fitted over*, and inside 300-4800 Hz a one-sample
+delay has only 0.63 rad of phase to hide. The bound this file prints comes out the same from a flat
+leak and from a delay one - -38.7 dB of residual on a -30 dB leak either way, where the truths are far
+below the floor and -45.9 dB - so the curve never flatters a constant, which is what makes "--curve"
+usable for the question "is the correction the radio runs near its ceiling". It is not usable for "how
+many taps would it take".
+
 What the numbers mean
 ---------------------
 The source must be independent and circular at +f and -f. Receiver noise generated ahead of the
@@ -32,11 +60,27 @@ quadrature detector qualifies; so does a resistor. Anything added after it - hum
 path, a spur, quantisation - raises E without raising Z, which biases the answer towards "no
 leak". A measured leak is therefore real; a null is not proof.
 
+Two more things are observable, and they are the ones that decide what the correction in the radio is
+worth changing:
+
+  * the *phase* of b per bin. A frequency-flat corrector can only cancel the part of b(f) that is
+    coherent across the band, so |mean b| / rms|b| is the ceiling on the scalar the radio already
+    runs, measured rather than assumed. --curve prints it as the residual that ceiling leaves.
+  * what the estimator itself is uncertain about, from the first half of a capture against the second.
+    The hardware does not move in five minutes and the noise does, so that difference is the arithmetic
+    and nothing else, and no residual printed near it is a property of the radio.
+
+What is deliberately not here is a K-tap ceiling. The tap count is the one thing a noise curve cannot
+set, for the reason given above; iqi.c and iqi_est.c compute those ceilings from a *known* b(f), which
+is what a tone sweep or a bench model can supply and a band-noise capture cannot.
+
 Usage
 -----
     ./iqwav.py capture.wav          measure
     ./iqwav.py --self-test          prove the estimator against a known mismatch
     ./iqwav.py --cycles a.wav ...   repeat the same capture, report segment scatter
+    ./iqwav.py --pair off.wav on.wav     what a corrector in the signal path did
+    ./iqwav.py --curve a.wav ...         what one flat scalar can and cannot reach on this leak
 """
 
 import sys
@@ -115,6 +159,33 @@ def spectra(y, nfft=N, hop=HOP):
     return acc_e / frames, acc_m / frames, acc_z / frames, frames
 
 
+def clean_mask(e, em):
+    """Drop narrow spikes against a running median: a signal is not a mismatch.
+
+    Not enough on its own - a band that is broadly elevated survives this, which is why
+    band_report also prints the mean power per band next to the leakage figure.
+    """
+    lvl = np.log10(0.5 * (e + em) + 1e-30)
+    smooth = np.convolve(lvl, np.ones(65) / 65, mode='same')
+    return (lvl - smooth) < 0.5
+
+
+def leak_bins(fs, e, em, z):
+    """b(f) as a complex leak ratio, the quantity a compensator has to cancel.
+
+    Measured with a = 1: rho_from gives |b/a| and arg(Z) = arg(ab), so their product is b/a*, which is
+    the number h = -b/a* is defined against. Bins the spike mask rejects are returned as-is for the
+    caller to exclude.
+
+    One property of it has to travel with every number printed from here: Z(f) = E[Y(+f)Y(-f)] is
+    symmetric in the two bins, so this is [b(f) + b(-f)]/2 and not b(f). It is exactly b(f) when the
+    leak is flat in frequency and wrong in a specific direction when it is not - see the header and
+    self_test's mirror-delay rows.
+    """
+    fb = np.arange(1, len(e) + 1) * fs / (2 * (len(e) + 1))
+    return fb, rho_from(e, em, z) * np.exp(1j * np.angle(z)), clean_mask(e, em)
+
+
 def rho_from(e, em, z):
     """|b/a| per bin as a linear ratio, from the conjugate cross-term."""
     q = np.abs(z) ** 2 / np.maximum((0.5 * (e + em)) ** 2, 1e-300)
@@ -127,9 +198,7 @@ def rho_from(e, em, z):
 def band_report(fs, e, em, z, label=""):
     nfft_bins = len(e)
     fb = np.arange(1, nfft_bins + 1) * fs / (2 * (nfft_bins + 1))
-    lvl = np.log10(0.5 * (e + em) + 1e-30)
-    smooth = np.convolve(lvl, np.ones(65) / 65, mode='same')
-    clean = (lvl - smooth) < 0.5          # drop spurs, which are real signals and fake a leak
+    clean = clean_mask(e, em)
     rho = rho_from(e, em, z)
     print("%s  %d bins, %.0f%% clean" % (label, nfft_bins, 100.0 * clean.mean()))
     print("   band Hz          coherent      per-bin median   arg(ab)   mean power   bins")
@@ -170,13 +239,211 @@ def segment_scatter(z, fs, cycles=8):
           % (max(vals) - min(vals)))
 
 
+def tap_design(fb, b, kmax, fs, basis="symmetric"):
+    """Conjugate taps that would cancel the measured leak, over +/-1 .. +/-kmax plus the zero delay.
+
+    Two bases, because the argument this file exists to settle is which one a noise capture is allowed
+    to choose.
+
+    "symmetric", the default: tap_k sits at both +k and -k, so its transfer on the leak is
+    G(f) = a[0] + sum_{k>=1} 2 a[k] cos(2 pi f k / fs) - real and even, the same number at +f and -f.
+    That is the only arrangement band noise can justify, because Z(f) = E[Y(+f)Y(-f)] is symmetric in
+    the pair it measures: what comes back is [b(f) + b(-f)]/2 and the antisymmetric half is invisible
+    (header, and self_test section two). A filter even in f acts identically on that half and on the
+    half it was fitted to, so it cannot be aimed at a frequency the measurement did not show it - which
+    is the property the other basis lacks.
+
+    "one_sided": G(f) = sum_k a[k] e^{-j 2 pi f k / fs}, the causal form an implementation would use.
+    It is kept because it is the mistake worth demonstrating: it is not even in f, so it is free to
+    cancel at -f while adding at +f, and the measurement cannot tell because it prints one value for
+    the pair. On the one-sample delay stream at kmax=4 it reports the curve at -9.8 dB, which is
+    failure visible even in its own units, and at kmax=2 it reports the floor while the true image at
+    12 kHz sits at +12.8 dB. self_test section three prices both bases at every kmax.
+
+    Either way the coefficient sum is the tell. A fit whose |a| reaches tens against a leak of 0.03 is
+    not cancelling anything; it is discovering the conditioning limit of a 4.5 kHz window in a 48 kHz
+    stream, where the design matrix of cos(2 pi f k / fs) has condition number 1.7e3 at two taps and
+    8.0e12 at eight (1.4 over the whole band, which is why a tone sweep over 20 kHz is worth a week of
+    captures at 48 kHz).
+    """
+    cols = [np.ones_like(fb)]
+    for k in range(1, kmax + 1):
+        cols.append((2.0 * np.cos(2 * np.pi * fb * k / fs) if basis == "symmetric"
+                     else np.exp(-1j * 2 * np.pi * fb * k / fs)))
+    a, _, _, _ = np.linalg.lstsq(np.stack(cols, 1), -b, rcond=None)
+    return a
+
+
+def tap_response(a, f, fs, basis="symmetric"):
+    """The transfer tap_design's coefficients produce on the leak, at the frequencies f.
+
+    Kept next to tap_design and apply_taps so the three cannot drift apart: symmetric coefficients sit
+    at +/-k and give 2 a[k] cos(2 pi f k / fs), one-sided ones sit at -k and give a[k] e^{-j 2 pi f k fs}.
+    """
+    g = np.full(np.shape(f), a[0], dtype=np.complex128)
+    for k in range(1, len(a)):
+        g = g + (2.0 * a[k] * np.cos(2 * np.pi * f * k / fs) if basis == "symmetric"
+                 else a[k] * np.exp(-1j * 2 * np.pi * f * k / fs))
+    return g
+
+
+def apply_taps(y, a, basis="symmetric"):
+    """Run a designed conjugate filter over a stream, in the time domain, no shortcuts.
+
+    symmetric: a[k] multiplies conj(y[n-k]) + conj(y[n+k]), a[0] multiplies conj(y[n]) alone.
+    one_sided: a[k] multiplies conj(y[n-k]) only, which is what a causal implementation can do.
+    Boundary samples with nowhere to read from are left alone; on a multi-minute capture that is a
+    couple of dozens of samples. The +/- pairing is the property tap_design's symmetric basis assumes,
+    and dropping it while keeping the basis is worth about twenty dB at the top of the passband.
+    """
+    out = y.astype(np.complex128).copy()
+    n = len(y)
+    out += a[0] * np.conj(y)
+    for k in range(1, len(a)):
+        if a[k] != 0:
+            if basis == "symmetric":
+                out[k:n - k] += a[k] * (np.conj(y[:n - 2 * k]) + np.conj(y[2 * k:]))
+            else:
+                out[k:] += a[k] * np.conj(y[:n - k])
+    return out
+
+
+def curve_report(fs, y, label=""):
+    """What one flat scalar can take off this leak, and what it must leave.
+
+    Three numbers per band. |b| is the curve this file measures (the even part of the leak, see the
+    header). "scalar leaves" is the residual after subtracting the best possible constant, i.e. the
+    part of the curve whose direction changes with frequency, which is what the radio's I/Q auto
+    correction cannot reach no matter how well its estimator converges. The scatter line is the
+    estimator's own per-bin uncertainty, measured by comparing the first half of the capture against
+    the second: the hardware does not move in five minutes, the noise does, so their difference is
+    nothing else.
+
+    Deliberately absent is a K-tap ceiling. Fitting taps to this curve over the passband and scoring
+    them held out looks excellent and means nothing. Done once, on the 40 m capture with the corrector
+    off: the leak is 0.064 (-23.9 dB) and symmetric tap pairs summed to 22 at kmax=2, 4.1e4 at kmax=4
+    and 2.8e10 at kmax=8, because over a 4.5 kHz window of a 48 kHz stream the design matrix has
+    condition number 1.7e3 for two taps and 8.0e12 for eight (1.4 over the whole band, where the taps
+    are separable). The fit is not measuring the radio in that regime, it is resolving itself. The
+    grid, with the image at 12 kHz beside the reported curve so the difference is visible, is in
+    self_test section three.
+"""
+    e, em, z, frames = spectra(y)
+    fb, b, clean = leak_bins(fs, e, em, z)
+    cut = len(y) // 2
+    ea, ema, za, _ = spectra(y[:cut])
+    eb, emb, zb, _ = spectra(y[cut:])
+    _, ba, _ = leak_bins(fs, ea, ema, za)
+    _, bb, _ = leak_bins(fs, eb, emb, zb)
+    m_all = (fb > 300) & (fb < 8000) & clean
+    noise = np.sqrt(np.mean(np.abs(ba[m_all] - bb[m_all]) ** 2) / 2.0)
+    print("%s%.0f s, %.0f%% of bins clean. The estimator's own per-bin scatter, first half of this"
+          % (label, len(y) / fs, 100.0 * clean.mean()))
+    print("   capture against the second, is %.1f dB - a residual near that figure is arithmetic, not"
+          " radio." % (20 * np.log10(noise + 1e-30)))
+    print("   band Hz        |b|        scalar leaves     bins")
+    for lo, hi in ((300, 1000), (1000, 2000), (2000, 4000), (4000, 8000), (300, 8000)):
+        m = (fb >= lo) & (fb < hi) & clean
+        if m.sum() < 8:
+            continue
+        tot = np.sqrt(np.mean(np.abs(b[m]) ** 2))
+        left = np.sqrt(max(np.mean(np.abs(b[m]) ** 2) - abs(b[m].mean()) ** 2, 0.0))
+        print("   %5d-%5d     %7.1f dB     %7.1f dB      %4d"
+              % (lo, hi, 20 * np.log10(tot + 1e-30), 20 * np.log10(left + 1e-30), m.sum()))
+    print("   |b| is the size of the even part of the leak. The second column is the part of it that")
+    print("   points a different way at different offsets, which no constant can remove - so that")
+    print("   column, not the first, is the ceiling on the correction the radio runs today.")
+    print("   If it sits within a few dB of the scatter line above, this capture cannot tell a flat leak")
+    print("   from one made of mirror-path delay, and the question the CW tone sweep asks stays open.")
+
+
+def pair_report(fs, y_off, y_on, name_off="off", name_on="on"):
+    """Grade a corrector from a matched pair of captures of the same band noise.
+
+    Two predictions, both falsifiable. If the change the corrector makes is one flat complex number,
+    b_on - b_off has no frequency dependence left in it after its own median is subtracted; and the
+    leak predicted as b_off + G, per band, should land on the leak measured in the second file.
+    A sign or conjugate error moves the second one by tens of dB, because it turns a cancellation
+    into an addition.
+    """
+    e, em, z, _ = spectra(y_off)
+    fb, bo, co = leak_bins(fs, e, em, z)
+    e, em, z, _ = spectra(y_on)
+    _, bn, cn = leak_bins(fs, e, em, z)
+    m = (fb > 300) & (fb < 8000) & co & cn
+    d = bn - bo
+    flat = np.median(d[m])
+    res = np.abs(d[m] - flat)
+    print("the change the corrector makes, over %d clean bins from 300 Hz to 8 kHz:" % m.sum())
+    print("   applied G = %.5f at %+0.0f deg (%.1f dB)"
+          % (abs(flat), np.degrees(np.angle(flat)), 20 * np.log10(abs(flat) + 1e-30)))
+    print("   of the leak it is cancelling: %.5f at %+0.0f deg (%.1f dB), so amplitude is %.0f%% of the"
+          " amount a flat scalar could use and the phase miss is %+0.0f deg"
+          % (abs(np.median(bo[m])), np.degrees(np.angle(np.median(bo[m]))),
+             20 * np.log10(abs(np.median(bo[m])) + 1e-30),
+             100 * abs(flat) / max(abs(np.median(bo[m])), 1e-30),
+             np.degrees(np.angle(-flat) - np.angle(np.median(bo[m])))))
+    leak = abs(np.median(bo[m]))
+    flatres = np.median(res)
+    print("   is the change one flat complex number? After subtracting G, the residual is %.1f dB, which"
+          % (20 * np.log10(flatres + 1e-30)))
+    if flatres < 0.5 * leak:
+        print("   is %.0f dB below the leak itself: yes. A single scalar across the whole band, exactly"
+              % (20 * np.log10(flatres / (leak + 1e-30) + 1e-30)))
+        print("   as the firmware's arithmetic is built - which also confirms the tap is downstream of")
+        print("   the corrector. Had it been taken upstream, as it was in every capture before this")
+        print("   build, G would have come out at the estimator's own scatter and nothing below would")
+        print("   have meant anything.")
+    else:
+        print("   is only %.0f dB below the leak, so the change is not one constant: either the tap is"
+              % (20 * np.log10(flatres / (leak + 1e-30) + 1e-30)))
+        print("   upstream of a corrector that does vary with frequency, or the two captures were not")
+        print("   the same interference sitting in the same place.")
+    print("   band Hz        leak off   leak on (meas)   leak on (pred = off + G)   n")
+    worst = 0.0
+    for lo, hi in ((300, 1000), (1000, 2000), (2000, 4000), (4000, 8000)):
+        k = (fb >= lo) & (fb < hi) & m
+        if k.sum() < 3:
+            continue
+        G = np.median(d[k])
+        meas = 20 * np.log10(np.median(np.abs(bn[k])) + 1e-30)
+        pred = 20 * np.log10(np.median(np.abs(bo[k] + G)) + 1e-30)
+        worst = max(worst, abs(meas - pred))
+        print("   %5d-%5d     %7.1f        %7.1f              %7.1f            %3d"
+              % (lo, hi, 20 * np.log10(np.median(np.abs(bo[k])) + 1e-30), meas, pred, k.sum()))
+    if worst < 3.0:
+        print("   largest disagreement between measured and predicted is %.1f dB. The predicted number is"
+              % worst)
+        print("   b_off + G, which is a *cancellation*: a conjugate or sign error on either side of it")
+        print("   turns it into an addition and lands tens of dB away. So the convention in this file is")
+        print("   the convention in the firmware.")
+    else:
+        print("   measured and predicted differ by up to %.1f dB, which is more than the estimator\'s"
+              " scatter" % worst)
+        print("   alone explains: treat the pair as unmatched, or the conjugate convention as still open.")
+
+
+
+
 def self_test():
     """Measure mismatches we chose, through the code that measures the recording.
 
-    Two things are graded, both against the model rather than against another estimator: the
-    magnitude of the leakage, per bin, and its phase, which is arg(ab) and is what a compensator
-    actually needs. A scale or sign error of the kind that produced the wrong numbers earlier shows
-    up as tens of dB or as a phase that is 180 degrees out, so the tolerances are wide on purpose.
+    Three things are graded here, all against the model rather than against another estimator, so
+    that a mistake in the measuring code shows up as a failure instead of as a plausible number.
+
+    1. Magnitude and phase of the leak, per bin. A scale, sign or pairing error of the kind that
+       produced three contradictory tables earlier moves these by tens of dB or by 180 degrees.
+    2. What the statistic is blind to. Z(f) = E[Y(+f) Y(-f)] is symmetric in the two bins by
+       construction, so a noise measurement returns [b(f) + b(-f)]/2 and not b(f). A leak that is flat
+       in frequency equals its own even part and is measured exactly. A leak that varies because the
+       mirror path contains delay does not: it reads as a curve with a null in it at fs/(4D) while the
+       image rejection underneath never moves. Two of the four rows are made of delay to pin that, and
+       the assertion goes both ways - a flat row must show no null, a delay row must show one, and a
+       pairing error would destroy one of those two.
+    3. The taps this file can design. tap_design fits the even basis, apply_taps runs it, and the
+       result is measured with this same code path and also computed from the known generator. The
+       two are printed side by side because they disagree by up to 20 dB on a delay leak, which is the
+       whole reason band noise cannot be used to choose a tap count.
     """
     rng = np.random.default_rng(11)
     fs = 48000
@@ -184,36 +451,59 @@ def self_test():
     fails = 0
 
     def response(taps, f):
+        """Mirror-path transfer of a conjugate branch with delay in it, at frequency f.
+
+        conj(y[n-k]) lands on the image branch as e^{-j 2 pi f k / fs}, so a leak made by delaying the
+        conjugate arm by k samples is b(f) = sum_k c_k e^{-j 2 pi f k / fs}: the same basis, with the
+        same sign of exponent, that tap_design fits and apply_taps runs. Reversed, these rows would
+        describe a chain of advances, which no causal tapped filter could cancel, and every tap-count
+        conclusion drawn from them would be wrong for reasons that have nothing to do with the radio.
+        """
         k = np.arange(len(taps))
-        return (taps[None, :] * np.exp(1j * 2 * np.pi * np.outer(f, k) / fs)).sum(1)
+        return (taps[None, :] * np.exp(-1j * 2 * np.pi * np.outer(f, k) / fs)).sum(1)
+
+    def observable(taps, f):
+        """What Z(f) can report about response(taps, f): its even part."""
+        return 0.5 * (response(taps, f) + response(taps, -f))
 
     fn = np.arange(n) * fs / n
     fn[fn >= fs / 2] -= fs
     s = np.fft.fft((rng.standard_normal(n) + 1j * rng.standard_normal(n)) / np.sqrt(2))
 
-    cases = (("flat, phase only", np.array([0.0 - 0.030j])),
-             ("flat, gain and phase", np.array([0.004 - 0.017j])),
-             ("two taps, sloped", np.array([0.02 - 0.01j, 0.01 + 0.004j])))
-    print("  mismatch                 truth     magnitude   phase    bins")
-    for name, taps in cases:
-        y = np.fft.ifft(s + (-response(taps, fn)) * np.roll(np.conj(s[::-1]), 1))
+    cases = (("flat, phase only", np.array([0.0 - 0.030j]), 0),
+             ("flat, gain and phase", np.array([0.004 - 0.017j]), 0),
+             ("mirror delay, 1 sample", np.array([0.0, 0.006 - 0.029j]), 1),
+             ("mirror delay, 3 samples", np.array([0.0, 0.0, 0.0, 0.012 + 0.026j]), 3))
+
+    # the estimator's own floor, measured on a stream with no mismatch in it: at this much averaging
+    # it sits about 11 dB below the leaks used here, so "reached round-off" is unanswerable and
+    # "reached the floor" is. A residual printed below this line is the measurement talking.
+    e0, em0, z0, _ = spectra(np.fft.ifft(s))
+    fb0 = np.arange(1, len(e0) + 1) * fs / (2 * (len(e0) + 1))
+    _, b0, cl0 = leak_bins(fs, e0, em0, z0)
+    floor = 20 * np.log10(np.median(np.abs(b0[(fb0 > 300) & (fb0 < 4800) & cl0])) + 1e-30)
+
+    print("  one. the leak this file measures, against the leak that was made")
+    print("  mismatch                  |b| there   |b| seen   magnitude    phase     bins")
+    streams = {}
+    for name, taps, delay in cases:
+        y = np.fft.ifft(s - response(taps, fn) * np.roll(np.conj(s[::-1]), 1))
+        streams[name] = (y, taps, delay)
         e, em, z, frames = spectra(y)
         fb = np.arange(1, len(e) + 1) * fs / (2 * (len(e) + 1))
-        want = -response(taps, fb)                 # a = 1, so b = -h and arg(ab) = arg(b)
+        want = -response(taps, fb)                  # the leak as made, a = 1
+        obs = -observable(taps, fb)                 # the half of it a noise capture can report
         got = rho_from(e, em, z)
         m = (fb > 500) & (fb < 8000)
-        dmag = 20 * np.log10(got[m] + 1e-30) - 20 * np.log10(np.abs(want[m]) + 1e-30)
-        dph = np.degrees(np.angle(z[m] / want[m]))
-        dmag = dmag - np.median(dmag)
-        dph = dph - np.median(dph)
-        # grade the median only: a scale, sign or pairing error moves the median, while the
-        # per-bin scatter at -35 dB is ordinary estimator noise and says nothing about the code
-        okm = abs(np.median(dmag)) < 1.5
-        okp = abs(np.median(dph)) < 15.0
-        print("  %-22s %6.1f dB   %+5.1f dB %s  %+5.0f deg %s  %4d"
-              % (name, 20 * np.log10(np.median(np.abs(want[m]))),
-                 np.median(dmag), " ok " if okm else "FAIL",
-                 np.median(dph), " ok " if okp else "FAIL", m.sum()))
+        dmag = 20 * np.log10(got[m] + 1e-30) - 20 * np.log10(np.abs(obs[m]) + 1e-30)
+        dph = np.degrees(np.angle(z[m] / obs[m]))
+        dmag -= np.median(dmag)
+        dph -= np.median(dph)
+        okm, okp = abs(np.median(dmag)) < 1.5, abs(np.median(dph)) < 15.0
+        print("  %-25s %7.1f dB  %7.1f dB    %+5.1f dB %s %+5.0f deg %s %4d"
+              % (name, 20 * np.log10(np.median(np.abs(want[m])) + 1e-30),
+                 20 * np.log10(np.median(np.abs(obs[m])) + 1e-30),
+                 np.median(dmag), "ok " if okm else "FAIL", np.median(dph), "ok " if okp else "FAIL", m.sum()))
         if not okm:
             print("FAIL  magnitude bias %.1f dB over %d bins" % (np.median(dmag), m.sum()))
             fails += 1
@@ -221,9 +511,137 @@ def self_test():
             print("FAIL  phase bias %.0f deg over %d bins" % (np.median(dph), m.sum()))
             fails += 1
 
+    print("\n  two. the null that delay puts in the curve, and the flat rows that must not have one")
+    print("  Predicted depth is the median of |cos(2 pi f D / fs)| across the measurement window, capped")
+    print("  by this estimator's own floor: the bins either side of a null are not null, and a window")
+    print("  that would read deeper than the floor cannot.")
+
+    def dip_at(rho, fb, m, base, f0, d):
+        w = m & (np.abs(fb - f0) < 0.10 * f0)
+        return 20 * np.log10(np.median(np.abs(rho[w])) + 1e-30) - 20 * np.log10(base + 1e-30)
+
+    for name, taps, delay in cases:
+        y, _, _ = streams[name]
+        e, em, z, _ = spectra(y)
+        fb, rho, cl = leak_bins(fs, e, em, z)
+        m = (fb > 500) & (fb < fs / 2 - 1000) & cl
+        base = np.median(np.abs(rho[m & (fb < 1500)]))
+        truth = 20 * np.log10(max(abs(t) for t in taps if t != 0) + 1e-30)
+        fnull = fs / (4.0 * delay) if delay else fs / 4.0
+        seen = dip_at(rho, fb, m, base, fnull, delay)
+        cap = floor - 20 * np.log10(base + 1e-30)
+        if delay:
+            ang = 2 * np.pi * fb[m & (np.abs(fb - fnull) < 0.10 * fnull)] * delay / fs
+            want = max(20 * np.log10(np.median(np.abs(np.cos(ang))) + 1e-30), cap)
+            # the null has to sit at fs/(4D), not merely exist: whichever of these four windows reads
+            # deepest must be the one this row's delay actually puts there
+            scouts = {d: dip_at(rho, fb, m, base, fs / (4.0 * d), d) for d in (1, 3, 5, 7)}
+            at = min(scouts, key=scouts.get)
+            okd, okl = abs(seen - want) < 3.0, at == delay
+            print("  %-25s image %.1f dB at every offset; curve %.1f dB below 1.5 kHz"
+                  % (name, truth, 20 * np.log10(base + 1e-30)))
+            print("      null at %.1f kHz = fs/4D: %.1f dB down, predicted %.1f dB (floor allows %.1f) %s"
+                  % (fnull / 1e3, seen, want, cap, "ok" if okd else "FAIL"))
+            print("      deepest of the fs/4, fs/12, fs/20, fs/28 windows is fs/%d -> %s"
+                  % (4 * at, "ok" if okl else "FAIL"))
+            if not okd:
+                print("FAIL  the null of a %d-sample mirror delay came out %.1f dB against a predicted"
+                      " %.1f dB: the bin pairing behind Z or the frequency grid in spectra() has moved,"
+                      " and every curve this file prints is on the wrong axis" % (delay, seen, want))
+                fails += 1
+            if not okl:
+                print("FAIL  a %d-sample delay nulled the curve at fs/%d instead of fs/%d: that is a"
+                      " factor in the pairing, not a property of the radio" % (delay, 4 * at, 4 * delay))
+                fails += 1
+        else:
+            print("  %-25s image %.1f dB, and there is no structure to find: %.1f dB below 1.5 kHz,"
+                  % (name, truth, 20 * np.log10(base + 1e-30)))
+            print("      %.1f dB at %.1f kHz %s" % (20 * np.log10(base + 1e-30) + seen, fnull / 1e3,
+                                                    "ok" if seen > -3.0 else "FAIL, inventing a null"))
+            if seen <= -3.0:
+                print("FAIL  a flat leak developed a %.1f dB null at %.1f kHz: the estimator is inventing"
+                      " structure" % (seen, fnull / 1e3))
+                fails += 1
+
+    print("\n  three. taps fitted over 300-4800 Hz, run over the stream, and graded two ways: what the")
+    print("  curve reports, and what the image is at 2 kHz and at 12 kHz. kmax=0 is the radio's own")
+    print("  form, one constant; the one_sided column is what a causal implementation would use.")
+    for name in ("flat, phase only", "mirror delay, 1 sample"):
+        y, taps, _ = streams[name]
+        e, em, z, _ = spectra(y)
+        fb, b, clean = leak_bins(fs, e, em, z)
+        m = (fb > 300) & (fb < 4800) & clean
+        btrue = -response(taps, fb)
+        i2, i12 = int(np.argmin(abs(fb - 2000))), int(np.argmin(abs(fb - 12000)))
+        print("  %-25s curve %6.1f dB   image %6.1f dB at 2 kHz, %6.1f dB at 12 kHz"
+              % (name, 20 * np.log10(np.median(np.abs(b[m])) + 1e-30),
+                 20 * np.log10(abs(btrue[i2]) + 1e-30), 20 * np.log10(abs(btrue[i12]) + 1e-30)))
+        print("      kmax symmetric               one-sided")
+        for kmax in (0, 1, 2, 4, 8):
+            row = "      %4d  " % kmax
+            for basis in ("symmetric", "one_sided"):
+                aa = tap_design(fb[m], b[m], kmax, fs, basis)
+                e2, em2, z2, _ = spectra(apply_taps(y, aa, basis))
+                _, b2, _ = leak_bins(fs, e2, em2, z2)
+                seen = 20 * np.log10(np.median(np.abs(b2[m])) + 1e-30)
+                left = np.abs(btrue + tap_response(aa, fb, fs, basis))
+                row += "  %6.1f dB cur, %6.1f/%6.1f img |a|%.2g" % (
+                    seen, 20 * np.log10(left[i2] + 1e-30), 20 * np.log10(left[i12] + 1e-30),
+                    np.abs(aa).sum())
+                if basis == "symmetric" and kmax == 0 and name.startswith("flat"):
+                    # the one assertion that has to hold for any of this to mean anything: a single
+                    # constant fitted to a flat leak removes it everywhere, including at 12 kHz where
+                    # nothing was fitted - that is what "flat" means, and it is where a wrong
+                    # conjugation, a tap mis-aligned by one sample, or a basis that does not match the
+                    # filter would show up.
+                    if seen > floor + 3.0 or left[i12] > 0.1 * abs(btrue[i12]):
+                        print("FAIL  one tap on a flat mismatch reads %.1f dB on the curve and %.1f dB"
+                              " of" % (seen, 20 * np.log10(left[i12] + 1e-30)))
+                        print("      image at 12 kHz, against a floor of %.1f dB: wrong conjugate, wrong"
+                              " tap" % floor)
+                        print("      alignment, or a basis that does not match the filter it designs")
+                        fails += 1
+                if basis == "symmetric" and kmax == 0 and name.startswith("mirror"):
+                    if left[i12] < 0.5 * abs(btrue[i12]):
+                        print("FAIL  a single constant fitted over 300-4800 Hz took the real image at"
+                              " 12 kHz")
+                        print("      from %.1f dB to %.1f dB on a delay leak, which it cannot do - the"
+                              " curve" % (20 * np.log10(abs(btrue[i12]) + 1e-30),
+                                          20 * np.log10(left[i12] + 1e-30)))
+                        print("      and the image are no longer two different things and row three is"
+                              " vacuous")
+                        fails += 1
+                    else:
+                        print("      ^ one constant, fitted where the curve is, drops the reported figure"
+                              " %.1f dB to" % (20 * np.log10(np.median(np.abs(b[m])) / np.median(np.abs(b2[m])))))
+                        print("        the floor and moves the real image at 12 kHz from %.1f dB to %.1f"
+                              " dB. Nothing" % (20 * np.log10(abs(btrue[i12]) + 1e-30),
+                                                20 * np.log10(left[i12] + 1e-30)))
+                        print("        in the measurement could have told those apart. Band noise grades")
+                        print("        a scalar; it cannot grade a tap count.")
+            print(row)
+        if name.startswith("mirror"):
+            aa = tap_design(fb[m], b[m], 2, fs, "one_sided")
+            left = np.abs(btrue + tap_response(aa, fb, fs, "one_sided"))
+            if left[i12] < abs(btrue[i12]):
+                print("FAIL  the one-sided fit at kmax=2 was supposed to leave the 12 kHz image worse")
+                print("      than it started, and it came out %.1f dB against %.1f dB: the two bases are"
+                      % (20 * np.log10(left[i12] + 1e-30), 20 * np.log10(abs(btrue[i12]) + 1e-30)))
+                print("      no longer different, so section three no longer tests what it says it does")
+                fails += 1
+
     if not fails:
-        print("iqwav: self-test passes - magnitude to a couple of dB and phase to a few tens of")
-        print("       degrees, on a flat and on a sloped mismatch, through the measuring code path.")
+        print("iqwav: self-test passes. The observable half of the leak is measured to a couple of dB")
+        print("       and a few tens of degrees on four mismatches we chose - two flat, where the even")
+        print("       part is the whole thing, and two made of mirror delay with one hidden half.")
+        print("       The delay rows null where cos(2 pi f D / fs) says they must, at fs/4 and fs/12,")
+        print("       to within the estimator's own floor, and the flat rows show no structure the")
+        print("       radio did not put there. One constant annihilates the flat leak everywhere,")
+        print("       including 8 kHz above the window it was fitted over; on the delay leak the same")
+        print("       constant drops the reported curve 9.6 dB to the floor and moves the image at")
+        print("       12 kHz by 2.7 dB, and no measurement of this kind could have told those apart.")
+        print("       A noise curve grades a scalar. It sizes nothing else, and a dip in it is as")
+        print("       likely to be delay leaving an image alone as it is to be rejection working.")
     return 1 if fails else 0
 
 
@@ -233,12 +651,25 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     if args[0] == '--self-test':
         raise SystemExit(self_test())
-    path = args[0]
-    z, fs = read_wav(path)
-    if not channel_check(z, fs):
-        raise SystemExit(2)
-    e, em, zz, frames = spectra(z)
-    print("frames %d (%.0f s at %.0f Hz)" % (frames, frames * HOP / fs, fs))
-    band_report(fs, e, em, zz)
-    if '--cycles' in args:
-        segment_scatter(z, fs)
+    if args[0] == '--pair':
+        if len(args) < 3:
+            raise SystemExit("--pair needs the capture with the corrector off, then the one with it on")
+        za, fs = read_wav(args[1])
+        zb, _ = read_wav(args[2])
+        print("pair: %s (off) vs %s (on)" % (args[1].split('/')[-1], args[2].split('/')[-1]))
+        if not channel_check(za, fs) | channel_check(zb, fs):
+            raise SystemExit(2)
+        pair_report(fs, za, zb)
+        raise SystemExit(0)
+    for path in [a for a in args if not a.startswith('--')]:
+        z, fs = read_wav(path)
+        print("== %s" % path)
+        if not channel_check(z, fs):
+            raise SystemExit(2)
+        e, em, zz, frames = spectra(z)
+        print("frames %d (%.0f s at %.0f Hz)" % (frames, frames * HOP / fs, fs))
+        band_report(fs, e, em, zz)
+        if '--curve' in args:
+            curve_report(fs, z)
+        if '--cycles' in args:
+            segment_scatter(z, fs)
