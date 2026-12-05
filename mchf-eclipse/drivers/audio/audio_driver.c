@@ -2338,28 +2338,60 @@ static void AudioDriver_RxHandleIqCorrection(float32_t* i_buffer, float32_t* q_b
             adb.iq_corr.teta3 += Math_sign_new(q_buffer[i]) * q_buffer[i]; // eq (36)
         }
 
-        adb.iq_corr.teta1 = -0.003 * (adb.iq_corr.teta1 / blockSize) + 0.997 * adb.iq_corr.teta1_old; // eq (34) and first order lowpass
-        adb.iq_corr.teta2 =  0.003 * (adb.iq_corr.teta2 / blockSize) + 0.997 * adb.iq_corr.teta2_old; // eq (35) and first order lowpass
-        adb.iq_corr.teta3 =  0.003 * (adb.iq_corr.teta3 / blockSize) + 0.997 * adb.iq_corr.teta3_old; // eq (36) and first order lowpass
-
-        adb.iq_corr.M_c1 = (adb.iq_corr.teta2 != 0.0) ? adb.iq_corr.teta1 / adb.iq_corr.teta2 : 0.0; // eq (30)
-        // prevent divide-by-zero
-
-        float32_t help = (adb.iq_corr.teta2 * adb.iq_corr.teta2);
-
-        if(help > 0.0)// prevent divide-by-zero
+        // Freeze the moment filters while the block carries nothing but receiver noise.
+        //
+        // Every statistic above is a sign-correlation over IQ_BLOCK_SIZE = 48000/1500 = 32 samples.
+        // With no signal present they are describing the noise, and the loop filter then keeps
+        // moving M_c1/M_c2 to match nothing - while the correction stays applied to the audio path.
+        // Measured in support/digi (make iqi-est, see README "What the estimator itself is worth"):
+        // on a modelled front end with *nothing wrong with it* the converged coefficients imply
+        // -35.6 dB of opposite-sideband leak during a pause, which is worse than the -48 dB the
+        // manual per-band alignment reaches, and it is arithmetic rather than analogue. Freezing
+        // the update takes that row to the round-off floor of the model.
+        //
+        // Scope, honestly: it only helps while the block really is quiet. The bench's 0 dB-SNR row
+        // is unchanged by this gate, because a weak steady signal clears the threshold and its
+        // statistics are still noise-dominated there - that case needs a different answer (see the
+        // README section), not this one.
+        //
+        // 0.0032 is about -50 dBFS on these buffers, well under any speech the receiver is actually
+        // hearing at any usable RF gain, so the risk of freezing on a real signal is small; freezing
+        // wrongly would merely hold the last coefficients instead of tracking.
+        float32_t iq_blk_pwr = 0.0f;
+        for(uint32_t i = 0; i < blockSize; i++)
         {
-            help = (adb.iq_corr.teta3 * adb.iq_corr.teta3 - adb.iq_corr.teta1 * adb.iq_corr.teta1) / help; // eq (31)
+            iq_blk_pwr += i_buffer[i] * i_buffer[i] + q_buffer[i] * q_buffer[i];
         }
+        const bool iq_update = (sqrtf(iq_blk_pwr / (2.0f * blockSize)) >= 0.0032f);
 
-        adb.iq_corr.M_c2 = (help > 0.0) ? sqrtf(help) : 1.0;  // eq (31)
-        // prevent sqrtf of negative value
+        if(iq_update)
+        {
+            adb.iq_corr.teta1 = -0.003 * (adb.iq_corr.teta1 / blockSize) + 0.997 * adb.iq_corr.teta1_old; // eq (34) and first order lowpass
+            adb.iq_corr.teta2 =  0.003 * (adb.iq_corr.teta2 / blockSize) + 0.997 * adb.iq_corr.teta2_old; // eq (35) and first order lowpass
+            adb.iq_corr.teta3 =  0.003 * (adb.iq_corr.teta3 / blockSize) + 0.997 * adb.iq_corr.teta3_old; // eq (36) and first order lowpass
+
+            adb.iq_corr.M_c1 = (adb.iq_corr.teta2 != 0.0) ? adb.iq_corr.teta1 / adb.iq_corr.teta2 : 0.0; // eq (30)
+            // prevent divide-by-zero
+
+            float32_t help = (adb.iq_corr.teta2 * adb.iq_corr.teta2);
+
+            if(help > 0.0)// prevent divide-by-zero
+            {
+                help = (adb.iq_corr.teta3 * adb.iq_corr.teta3 - adb.iq_corr.teta1 * adb.iq_corr.teta1) / help; // eq (31)
+            }
+
+            adb.iq_corr.M_c2 = (help > 0.0) ? sqrtf(help) : 1.0;  // eq (31)
+            // prevent sqrtf of negative value
+        }
 
         AudioDriver_RxHandleTwinpeaks(&adb.iq_corr);
 
-        adb.iq_corr.teta1_old = adb.iq_corr.teta1;
-        adb.iq_corr.teta2_old = adb.iq_corr.teta2;
-        adb.iq_corr.teta3_old = adb.iq_corr.teta3;
+        if(iq_update)
+        {   // only a block that was allowed to move the estimate is allowed to become its history
+            adb.iq_corr.teta1_old = adb.iq_corr.teta1;
+            adb.iq_corr.teta2_old = adb.iq_corr.teta2;
+            adb.iq_corr.teta3_old = adb.iq_corr.teta3;
+        }
         adb.iq_corr.teta1 = 0.0;
         adb.iq_corr.teta2 = 0.0;
         adb.iq_corr.teta3 = 0.0;
