@@ -405,6 +405,12 @@ digi-bench:
 	# channel) and a synthetic weather fax broadcast is decoded by the reference demodulator
 	@$(MAKE) -C $(ROOTLOC)/support/digi test
 
+.PHONY: iqwav-check
+iqwav-check:
+	# prove the I/Q capture analyser in support/digi/iqwav.py against synthetic mismatches whose
+	# magnitude and phase are known, before trusting it on a recording from the radio
+	@$(HOSTPYTHON) $(ROOTLOC)/support/digi/iqwav.py --self-test
+
 .PHONY: layout-record
 layout-record:
 	# rewrite the recorded layout map of the current CONFIG_LAYOUT_VERSION_MAGIC from the table
