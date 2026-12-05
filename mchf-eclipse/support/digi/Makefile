@@ -274,6 +274,10 @@ iqi-lms: digi_bench
 iqi-noise: digi_bench
 	@./digi_bench iqi-est --noise
 
+# what noise added downstream of the mismatch does to that estimate
+iqi-dilute: digi_bench
+	@./digi_bench iqi-est --dilute
+
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
 

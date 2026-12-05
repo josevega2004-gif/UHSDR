@@ -24,6 +24,7 @@ make -C support/digi iqi-check # the ten checks that grade the iqi model, its so
 make -C support/digi iqi-est # what the radio's own I/Q estimator converges to, against those ceilings
 make -C support/digi iqi-lms # what an eight-tap trained equaliser reaches from the same starting point
 make -C support/digi iqi-noise # the mismatch curve from band noise alone, in minutes rather than seconds
+make -C support/digi iqi-dilute # how much post-mixer noise the estimate tolerates before it flatters
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -3672,8 +3673,36 @@ decibels kinder than its worst point; for a sloped leak the per-bin curve is the
 is not. And the whole thing costs minutes, not blocks - it is a calibration, not something a receiver
 does while tuning.
 
-**Not modelled:** a real band is not white, and its spectrum is not symmetric to the 1e-5 level needed
-here. Mains hum, a BC station outside the passband, the receiver's own 1/f - all of them put genuine
-asymmetry in the bins, and none of them can be told from a mismatch by this method. That is a reading
-of the arithmetic, not a test, and it is the first thing to measure on the radio: run it on a quiet
-band, then on the same band with the antenna disconnected, and see whether the two agree.
+**A real band is not the right source, and a dummy load is.** The estimator assumes the process at
+`+f` and at `-f` is independent and circular. For a resistive termination that is exactly true - a 50 Ω
+load is a white, symmetric, proper noise source, so the assumption holds rather than being hoped for.
+A real band gets there only by luck: hum, a BC station outside the passband and the receiver's own 1/f
+all put genuine asymmetry in the bins, and none of it can be told from a mismatch by this arithmetic.
+
+Two conditions, one measured here and one checkable on the radio.
+
+The measured one is that noise added *after* the mismatch - baseband op-amps, codec, ADC - is
+uncorrelated between I and Q, so it raises `P` and leaves `C` alone and the estimate reads kinder than
+the front end is. `make iqi-dilute`, flat -48 dB case, 88 s of noise per row:
+
+| added post-mixer noise | measured | error |
+|---|---|---|
+| none / -20 dB / -10 dB | -41.3 | -0.9 (the floor at this averaging time) |
+| -6 dB | -41.4 | -1.1 |
+| 0 dB | -42.2 | -1.9 |
+| +6 dB | -44.3 | -3.9 |
+| +12 dB | -47.3 | -7.0 |
+
+Ten decibels of headroom on the post-mixer noise costs nothing measurable; equal power costs about a
+decibel; three times the wanted power costs six. The bias is one-sided - dilution always flatters the
+receiver, never slanders it - so a *measured* leak is real, while a null is not evidence of a clean
+front end.
+
+The checkable one is that the noise actually comes from before the QSD, since only that part carries
+the mismatch. Switch the front-end attenuator in and watch the level follow it: if 10 dB of attenuation
+does not move the measured noise, what is being measured was generated downstream and the estimate is
+being diluted by its own receiver.
+
+A 290 K termination is a cold source next to an antenna on 40 m, which is why the run wants maximum RF
+gain; the front end's own noise is fine, because it is generated before the mismatch and passes through
+the QSD like any other signal.

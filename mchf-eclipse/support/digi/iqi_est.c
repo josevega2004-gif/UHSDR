@@ -549,7 +549,7 @@ static int es_lms_report(void)
 #define NHOP   512
 #define NPI    (NSEG / 2)
 
-static double es_noise_rho(const iqi_case* c, int nbins, int reps, double* meas, double* model)
+static double es_noise_rho(const iqi_case* c, int nbins, int reps, double dil_db, double* meas, double* model)
 {
     float* i32 = malloc(sizeof(float) * ES_N);
     float* q32 = malloc(sizeof(float) * ES_N);
@@ -563,6 +563,17 @@ static double es_noise_rho(const iqi_case* c, int nbins, int reps, double* meas,
     for (int rp = 0; rp < reps; rp++)
     {
     es_build(c, &lms_sigs[2], i32, q32, NULL, NULL, 99 + rp);   /* two-sided band noise, fresh */
+    /* Noise added *after* the mismatch - baseband op-amps, codec, ADC - is uncorrelated between I
+     * and Q, so it inflates P and leaves C alone. That dilutes the estimate toward "no leak", which
+     * is the one way this method can flatter a receiver and the reason the radio run needs its own
+     * noise to arrive from before the QSD. dil_db is that noise's power relative to the wanted one. */
+    if (dil_db > -200.0)
+    {
+        double pw = 0.0;
+        for (int k = 0; k < ES_N; k++) pw += (double)i32[k] * i32[k] + (double)q32[k] * q32[k];
+        const double sd = sqrt(pw / ES_N * pow(10.0, dil_db / 10.0) * 0.5);
+        for (int k = 0; k < ES_N; k++) { i32[k] += (float)(sd * es_gauss()); q32[k] += (float)(sd * es_gauss()); }
+    }
     for (int start = 0; start + NSEG <= ES_N; start += NHOP)
     {
         for (int k = 0; k < NSEG; k++)
@@ -632,7 +643,7 @@ static int es_noise_report(int reps_max)
         double est[NC];
         for (int k = 0; k < NC; k++)
         {
-            es_noise_rho(&es_cases[k], NB, reps, meas, model);
+            es_noise_rho(&es_cases[k], NB, reps, -400.0, meas, model);
             double a = 0.0, b = 0.0;
             for (int n = 0; n < NB; n++) { a += meas[n]; b += model[n]; }
             est[k] = a / NB;
@@ -658,12 +669,39 @@ static int es_noise_report(int reps_max)
     return 0;
 }
 
+static int es_dilute_report(void)
+{
+    enum { NB = 51 };
+    static const double dil[] = { -400.0, -20.0, -10.0, -6.0, 0.0, 6.0, 12.0 };
+    static const char* dname[] = { "none", "-20 dB rel. wanted", "-10 dB", "-6 dB", "0 dB", "+6 dB", "+12 dB" };
+    double meas[NB], model[NB];
+    printf("\niqi-dilute: what noise added *after* the mismatch does to the estimate. Such noise is\n");
+    printf("            uncorrelated between I and Q, so it raises P and leaves C alone, and the\n");
+    printf("            estimate reads kinder than the front end is. 88 s of noise per row.\n\n");
+    printf("    %14s %10s %10s %10s\n", "added noise", "measured", "truth", "error");
+    for (size_t k = 0; k < sizeof(dil) / sizeof(dil[0]); k++)
+    {
+        es_noise_rho(&es_cases[0], NB, 64, dil[k], meas, model);
+        double a = 0.0, b = 0.0;
+        for (int n = 0; n < NB; n++) { a += meas[n]; b += model[n]; }
+        const double est = a / NB, tru = b / NB;
+        printf("    %20s %10.1f %10.1f %+10.1f\n", dname[k], est, tru, est - tru);
+    }
+    printf("\n  Truth is -40.4 dB. The error is one-sided: dilution always makes the receiver look\n"
+           "  better, never worse, so a *measured* leak is real while a null is not proof of anything.\n"
+           "  Ten decibels of headroom on the post-QSD noise keeps the error inside half a decibel;\n"
+           "  that is the condition the dummy-load run has to satisfy, and it is checkable on the\n"
+           "  radio by switching the front-end attenuator in and watching the noise level follow.\n");
+    return 0;
+}
+
 int iqi_est_cmd(int argc, char** argv)
 {
     const char* only = (argc > 1) ? argv[1] : NULL;
     if (only && !strcmp(only, "--self-test")) return iqi_est_selftest();
     if (only && !strcmp(only, "--lms")) return es_lms_report();
     if (only && !strcmp(only, "--noise")) return es_noise_report((argc > 2) ? atoi(argv[2]) : 256);
+    if (only && !strcmp(only, "--dilute")) return es_dilute_report();
 
     printf("\niqi-est: image vs wanted, dB, with the firmware's own estimator in the loop\n");
     printf("         (fs 48 kHz, block 32, float32, 1.37 s run, measured after the loop filter settles)\n");
