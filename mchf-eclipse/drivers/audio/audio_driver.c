@@ -2890,6 +2890,7 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
 
     if (tx_audio_source == TX_AUDIO_DIGIQ)
     {
+#ifndef USE_IQ_USB_TAP_POST_CORRECTION
         for(uint32_t i = 0; i < blockSize; i++)
         {
             // 16 bit format - convert to float and increment
@@ -2897,6 +2898,7 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
             UsbdAudio_PutSample(I2S_IqSample_2_Int16(src[i].l));
             UsbdAudio_PutSample(I2S_IqSample_2_Int16(src[i].r));
         }
+#endif
     }
 
     bool signal_active = false; // tells us if the modulator produced audio to listen to.
@@ -2939,6 +2941,28 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
         AudioDriver_RxHandleIqCorrection(adb.iq_buf.i_buffer, adb.iq_buf.q_buffer, blockSize);
 
         // at this point we have phase corrected IQ @ IQ_SAMPLE_RATE, unshifted in adb.iq_buf.i_buffer, adb.iq_buf.q_buffer
+
+#if defined(USE_IQ_USB_TAP_POST_CORRECTION)
+        /* Measurement build only. The shipping image copies the I/Q out of src at the top of this
+         * function, i.e. the raw front end, which is why turning I/Q auto correction on has never
+         * changed a recording. Taken here the same stream carries whatever the corrector just did,
+         * so a capture measures the corrector instead of the hardware. With auto correction off and
+         * the manual trims unset this block is bit-for-bit the raw path, so one image serves both
+         * halves of the comparison. The samples are already scaled to +/-32767 above; clamp rather
+         * than rely on the cast, since a saturating corrector can step outside that range. */
+        if (tx_audio_source == TX_AUDIO_DIGIQ)
+        {
+            for (uint32_t i = 0; i < blockSize; i++)
+            {
+                float32_t vi = adb.iq_buf.i_buffer[i];
+                float32_t vq = adb.iq_buf.q_buffer[i];
+                vi = (vi > 32767.0f) ? 32767.0f : ((vi < -32768.0f) ? -32768.0f : vi);
+                vq = (vq > 32767.0f) ? 32767.0f : ((vq < -32768.0f) ? -32768.0f : vq);
+                UsbdAudio_PutSample((int16_t)lrintf(vi));
+                UsbdAudio_PutSample((int16_t)lrintf(vq));
+            }
+        }
+#endif
 
         // Spectrum display sample collect for magnify == 0
         AudioDriver_SpectrumNoZoomProcessSamples(&adb.iq_buf, blockSize);
