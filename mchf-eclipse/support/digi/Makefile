@@ -270,6 +270,10 @@ iqi-est: digi_bench
 iqi-lms: digi_bench
 	@./digi_bench iqi-est --lms
 
+# the mismatch curve from band noise alone: no generator, no attenuator, minutes instead of seconds
+iqi-noise: digi_bench
+	@./digi_bench iqi-est --noise
+
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
 

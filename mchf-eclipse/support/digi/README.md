@@ -23,6 +23,7 @@ make -C support/digi iqi     # is the analogue image leak flat across the passba
 make -C support/digi iqi-check # the ten checks that grade the iqi model, its solver and the adaptive arm (CI)
 make -C support/digi iqi-est # what the radio's own I/Q estimator converges to, against those ceilings
 make -C support/digi iqi-lms # what an eight-tap trained equaliser reaches from the same starting point
+make -C support/digi iqi-noise # the mismatch curve from band noise alone, in minutes rather than seconds
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -3628,3 +3629,51 @@ before decimation, so the numbers are per-sample-of-stream and do not shrink wit
 **Not modelled here:** anything that needs the radio. Whether the real mismatch is flat or sloped is
 still the CW sweep's question, whether the taps stay valid across a band change or a warm-up is
 unmeasured, and the training reference does not exist yet outside the bench.
+
+
+## The same curve from band noise, `make iqi-noise`
+
+Everything above needs a known signal, which on the radio means a generator and, at the converging end
+of a two-way test, an attenuator that may not be in the drawer. Band noise needs neither, and it is
+there on any quiet frequency at any hour.
+
+The reason it works is a property of proper noise that also explains why a broken front end sounds
+fine on noise. Writing the two terms of the widely-linear front end at one frequency as `a` and `b`,
+
+    Y(+f) = a s(+f) + b conj(s(-f))        Y(-f) = a s(-f) + b conj(s(+f))
+
+the *powers* either side are both `|a|²+|b|²` - noise looks symmetric through any quadrature error at
+all. The asymmetry is in the conjugate cross term:
+
+    E[Y(+f) Y(-f)] = 2 a b σ²             E|Y(+f)|² = (|a|² + |b|²) σ²
+
+so `|b/a|`, the rejection at that frequency, falls out of the correlation between opposite bins. One
+scalar per frequency, from the noise floor.
+
+What it cannot give is the *phase* of `b/a`: `arg(a)` is unobservable per bin, so `arg(b/a)` is free.
+That is enough to answer the question the CW sweep exists for - flat or sloped - and it leaves the
+complex value at one frequency to a tone.
+
+| noise averaged | floor (flawless chain) | flat -48 dB | -48 dB + 2 % corners | 1 µs skew |
+|---|---|---|---|---|
+| 1 s | -29.7 | -29.4 | -29.4 | -29.7 |
+| 44 s | -45.1 | -40.8 | -40.6 | -44.8 |
+| 350 s | -53.5 | -40.8 | -40.5 | -52.9 |
+| 1398 s | -59.8 | -40.7 | -40.5 | -60.1 |
+| model mean | no leak | -40.4 | -40.2 | -60.4 |
+
+The floor falls as `1/sqrt(seconds)`; the other columns settle on their model mean and stay there. So
+the useful number is the separation - 44 s puts a -48 dB leak 4 dB clear of the floor, 350 s puts it
+12 dB clear, and the estimate is within half a decibel of the truth from 44 s onward.
+
+Two things to read carefully before trusting it. The 1 µs skew column's model *mean* is -60.4 dB
+because a delay scales the leak with frequency, so one number averaged over the band is twenty
+decibels kinder than its worst point; for a sloped leak the per-bin curve is the answer and the mean
+is not. And the whole thing costs minutes, not blocks - it is a calibration, not something a receiver
+does while tuning.
+
+**Not modelled:** a real band is not white, and its spectrum is not symmetric to the 1e-5 level needed
+here. Mains hum, a BC station outside the passband, the receiver's own 1/f - all of them put genuine
+asymmetry in the bins, and none of them can be told from a mismatch by this method. That is a reading
+of the arithmetic, not a test, and it is the first thing to measure on the radio: run it on a quiet
+band, then on the same band with the antenna disconnected, and see whether the two agree.
