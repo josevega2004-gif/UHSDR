@@ -20,8 +20,9 @@ make -C support/digi floors-2k5-check # the points this file quotes, measured ag
 make -C support/digi record-check # the five non RTTY modes reading a WAV with a long lead
 make -C support/digi iqi     # is the analogue image leak flat across the passband or a curve, and
                           # how many complex conjugate-branch taps a curve would need (ceilings)
-make -C support/digi iqi-check # the four checks that grade the iqi model and its solver (CI)
+make -C support/digi iqi-check # the ten checks that grade the iqi model, its solver and the adaptive arm (CI)
 make -C support/digi iqi-est # what the radio's own I/Q estimator converges to, against those ceilings
+make -C support/digi iqi-lms # what an eight-tap trained equaliser reaches from the same starting point
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -3496,7 +3497,7 @@ afterwards can only be the image, and the metric needs no assumption about what 
 
 | front end | input | none | auto | gated | whole | ceil | implied: auto / gated / whole |
 |---|---|---|---|---|---|---|---|
-| flat -48 dB | CW tone 1 kHz | -40.6 | -54.0 | -54.0 | -45.8 | -40.6 | -38.7 / -38.7 / -40.0 |
+| flat -48 dB | CW tone 1 kHz | -40.6 | -54.0 | -54.0 | -45.8 | -54.4 | -38.7 / -38.7 / -40.0 |
 | flat -48 dB | USB voice noise | -39.2 | -44.4 | -44.4 | -41.5 | -45.7 | -40.6 / -40.6 / -40.0 |
 | flat -48 dB | voice at 0 dB SNR | -3.2 | -3.2 | -3.2 | -3.2 | -3.2 | -34.5 / -34.5 / -33.9 |
 | flat -48 dB | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-32.9 / -240.0** / -30.2 |
@@ -3511,6 +3512,17 @@ Two rows cannot be read off the side-ratio columns at all, which is worth saying
 row is pinned at -3.2 dB by the metric's own noise floor (two-sided noise fills the image side), and
 the pause row sits at 0.0 dB no matter how wrong the coefficients get, because a bad mix rotates energy
 between two symmetric halves equally. Those are the rows the last three columns exist for.
+
+A third row is partly floor-limited: on the CW tone, `auto`, `gated` and `ceil` all land at about -54 dB
+because that is where the rectangular window's leakage puts the floor for a one-sided tone, so the row
+can say that `whole` (-45.8) is worse but cannot separate three correctors that have all arrived. The
+Hann window in the adaptive run below exists for exactly this reason.
+
+That `ceil` figure was wrong when this table was first published - it read -40.6, the same as `none`.
+`iqi_fit` needs at least two distinct tones to identify one tap and returns 0 for the row's 2.5 Hz
+measurement band, and the caller carried on with zero taps, so "ceiling" printed the uncorrected ratio.
+The fit now gets a band 200 Hz wide while the metric still measures over 2.5 Hz, which is where the
+-54.4 comes from. No other row was affected: -40.6 was the only `ceil` value that equalled its `none`.
 
 ### What this found
 
@@ -3565,3 +3577,54 @@ inside the post-startup sampling window and asks the main loop to restart the co
 `M_c1`/`M_c2`, so it cannot bias a converged estimate. That is a reading of the code, not a test. Also
 not modelled: drift of the mismatch during a block, and the estimator's behaviour across a tuning
 change, which is a 0.22 s settling question and belongs with the same on-air session as the sweep.
+
+
+## What an eight-tap equaliser actually reaches, `make iqi-lms`
+
+The ceilings in `iqi.c` are *capacity*: eight complex taps hold a shaped mismatch to -118 dB there,
+fitted in one shot by a solver that already knows `P(f)` and `Qc(f)`. That says nothing about what an
+adaptive filter reaches when it has to arrive at the answer from nothing, which is the question that
+decides whether any of it goes in the radio. `iqi_est.c --lms` runs the same filter over the same
+model and reports the residual after a given amount of training:
+
+    y'[n] = y[n] + sum_{k<8} w_k conj(y[n-k])          normalised step, float32
+
+| front end | input, no added noise | uncorrected | 8-tap LS (oracle) | NLMS 0.085 s | NLMS 1.37 s |
+|---|---|---|---|---|---|
+| flat -48 dB | one-sided noise | -40.4 | -226.4 (K=1) | -70.9 | **-95.6** |
+| flat -48 dB | CW tone | -40.4 | -226.4 (K=1) | -85.7 | -170.8 |
+| -48 dB + 2 % corners | one-sided noise | -40.1 | -117.9 (K=8) | -88.3 | -97.0 |
+| flawless analogue | one-sided noise | -163.6 | round-off | -163.6 | -163.6 |
+
+The measured answer to "will eight trained taps give -70 to -75 dB" is yes, and they keep going: 85 ms
+of signal is enough for -71 dB and 1.4 s for -96 dB, on a front end whose flat mismatch one tap can
+only take to -55.7 once the leak is a curve with post-mixer corners 2 % apart. On a chain with nothing
+wrong they change nothing, which is the row that matters most.
+
+Four things this pins down that the ceilings could not:
+
+* **Precision is not the limit.** The flawless row lands at -163.6 dB, so float32's 24-bit mantissa is
+  already 90 dB beyond the number being chased; 24x32-bit fixed point would be ample and would buy
+  nothing. The cost is throughput, not word width.
+* **The batch fit cannot identify taps 1 to 7 on a flat mismatch** - the `LS K=8` column prints `-` for
+  those rows, because eight taps fitted to a frequency-independent leak is rank-deficient. NLMS still
+  reaches -95 dB on those rows. An equaliser does not have to know *which* null it found, so
+  "over-parameterised" is not an objection here in the way it is for a closed-form fit.
+* **A single tone does not constrain eight taps.** Freezing the taps after 16k samples gives -110 dB on
+  the tone row, after 32k samples -64 dB, and while still adapting -171 dB. That is not instability: on
+  one tone the unconstrained directions wander and the freeze catches whichever it finds. Training
+  wants bandwidth, and the deployment rule is train-then-freeze per band.
+* **All of this is supervised.** The filter was given the image-free stream. Blind, the ceiling is the
+  -35.6 dB in the section above, and that is a different problem with a different answer. So -70 dB is
+  a *calibration* result: it needs a known signal, which is what the CW sweep's Hermes Lite 2 already
+  is, or the swapped-clock-phase measurement described in the same place.
+
+Cost, by the same arithmetic the conjugate-branch note uses (6 operations per tap per sample): eight
+taps at 48 kHz is about 2.3 Mops/s, roughly 1.4 % of the F407 running and 2.7 % while adapting, with
+128 bytes of state - ten to twenty times the quiet-block gate, and it would go in the same place,
+replacing the two-parameter Moseley form at `audio_driver.c:2314`. That rate is at the full IQ rate
+before decimation, so the numbers are per-sample-of-stream and do not shrink with a narrower filter.
+
+**Not modelled here:** anything that needs the radio. Whether the real mismatch is flat or sloped is
+still the CW sweep's question, whether the taps stay valid across a band change or a warm-up is
+unmeasured, and the training reference does not exist yet outside the bench.

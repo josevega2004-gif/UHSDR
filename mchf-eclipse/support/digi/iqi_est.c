@@ -193,13 +193,18 @@ static double es_gauss(void)
     return sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * es_rnd());
 }
 
-/* Build the impaired I/Q streams (float32, normalised to about the firmware's level). */
-static void es_build(const iqi_case* c, const es_sig* sg, float* i32, float* q32)
+/* Build the impaired I/Q streams (float32, normalised to about the firmware's level).
+ * If di/dq are given they also receive the same signal with the image term removed: the ideal
+ * stream a *trained* adaptive filter is allowed to see, because a calibration tone is known. */
+static void es_build(const iqi_case* c, const es_sig* sg, float* i32, float* q32,
+                     float* di, float* dq, int seed)
 {
     double* yr = calloc(ES_N, sizeof(double));
     double* yi = calloc(ES_N, sizeof(double));
+    double* dr = di ? calloc(ES_N, sizeof(double)) : NULL;
+    double* dq_ = di ? calloc(ES_N, sizeof(double)) : NULL;
     const int nb = ES_N / 2;
-    es_rs = 0x9E3779B97F4A7C15ULL ^ (unsigned long long)(1000 + 7919 * (int)(sg - es_sigs));
+    es_rs = 0x9E3779B97F4A7C15ULL ^ (unsigned long long)(1000 + 7919 * seed);
 
     for (int k = 1; k < nb; k++)
     {
@@ -240,24 +245,41 @@ static void es_build(const iqi_case* c, const es_sig* sg, float* i32, float* q32
         yi[k]        = (P[0] * ai + P[1] * ar) + (Qc[1] * br - Qc[0] * bi);
         yr[ES_N - k] = (P[0] * br - P[1] * bi) + (Qc[0] * ar + Qc[1] * ai);
         yi[ES_N - k] = (P[0] * bi + P[1] * br) + (Qc[1] * ar - Qc[0] * ai);
+        if (dr)
+        {
+            dr[k]         = P[0] * ar - P[1] * ai;
+            dq_[k]        = P[0] * ai + P[1] * ar;
+            dr[ES_N - k]  = P[0] * br - P[1] * bi;
+            dq_[ES_N - k] = P[0] * bi + P[1] * br;
+        }
     }
     fft_inplace(yr, yi, ES_N, 1);
+    if (dr) fft_inplace(dr, dq_, ES_N, 1);
     double m = 0.0;
     for (int k = 0; k < ES_N; k++) { const double a = fabs(yr[k]), b = fabs(yi[k]); if (a > m) m = a; if (b > m) m = b; }
     const double g = (m > 0.0) ? sg->level / m : 1.0;
     for (int k = 0; k < ES_N; k++) { i32[k] = (float)(g * yr[k]); q32[k] = (float)(g * yi[k]); }
-    free(yr); free(yi);
+    if (dr) for (int k = 0; k < ES_N; k++) { di[k] = (float)(g * dr[k]); dq[k] = (float)(g * dq_[k]); }
+    free(yr); free(yi); free(dr); free(dq_);
 }
 
 /* image over wanted, dB, measured on the settled part of the run. For a one-sided input the lower
  * side holds nothing but the image; for two-sided noise it is an asymmetry figure instead, which is
  * what a wrongly-driven corrector does to a receiver that had nothing left to correct. */
-static double es_ratio(const float* i32, const float* q32, const es_sig* sg, int start)
+static double es_ratio_w(const float* i32, const float* q32, const es_sig* sg, int start, int hann)
 {
     double* re = calloc(ES_N, sizeof(double));
     double* im = calloc(ES_N, sizeof(double));
     const int len = ES_N - start;
-    for (int k = 0; k < len; k++) { re[k] = i32[start + k]; im[k] = q32[start + k]; }
+    for (int k = 0; k < len; k++)
+    {
+        /* A rectangular window on 1.37 s of one-sided *noise* leaks the wanted band into the mirror
+         * band at about -49 dB - the same order as the quantity being measured, so it hides the
+         * result. The adaptive run reads through a Hann window for that reason; the table above keeps
+         * the rectangular one so its published figures stay comparable run to run. */
+        const double w = hann ? 0.5 - 0.5 * cos(2.0 * M_PI * (double)k / (double)(len - 1)) : 1.0;
+        re[k] = w * i32[start + k]; im[k] = w * q32[start + k];
+    }
     fft_inplace(re, im, ES_N, 0);
     double w = 0.0, s = 0.0;
     const int k0 = (int)(sg->rlo * ES_N / ES_FS), k1 = (int)(sg->rhi * ES_N / ES_FS);
@@ -271,13 +293,18 @@ static double es_ratio(const float* i32, const float* q32, const es_sig* sg, int
     return 10.0 * log10(s / w + 1e-300);
 }
 
+static double es_ratio(const float* i32, const float* q32, const es_sig* sg, int start)
+{
+    return es_ratio_w(i32, q32, sg, start, 0);
+}
+
 /* ------------------------------------------------------------- the four corrector variants ---- */
 static double es_run(const iqi_case* c, const es_sig* sg, int mode, const double ceil_h[2],
                      float* Mc1_out, float* Mc2_out)
 {
     float* i32 = malloc(sizeof(float) * ES_N);
     float* q32 = malloc(sizeof(float) * ES_N);
-    es_build(c, sg, i32, q32);                         /* the impaired streams, fresh each run */
+    es_build(c, sg, i32, q32, NULL, NULL, (int)(sg - es_sigs));  /* impaired streams, fresh per run */
     static const int skip = 20000;                    /* let the loop filter settle first */
     es_t e; memset(&e, 0, sizeof(e));
     e.M_c2 = 1.0f;
@@ -293,6 +320,104 @@ static double es_run(const iqi_case* c, const es_sig* sg, int mode, const double
     }
     if (Mc1_out) { *Mc1_out = e.M_c1; *Mc2_out = e.M_c2; }
     const double r = es_ratio(i32, q32, sg, skip);
+    free(i32); free(q32);
+    return r;
+}
+
+/* ------------------------------------------- 8-tap complex LMS (widely linear), trained --------
+ * iqi.c says an 8-tap conjugate-branch filter can hold the null to -122 dB on this model. That is
+ * capacity, measured by a batch least-squares fit that already knows the answer. An adaptive filter
+ * has to arrive there from nothing, and pays in convergence time and gradient noise - neither of
+ * which a batch fit can price. So this runs the adaptive filter over the same stream and reports the
+ * same metric against how long it was allowed to train.
+ *
+ * Same filter as iqi.c: y'[n] = y[n] + sum_k w_k conj(y[n-k]), tap convention identical to ce_apply
+ * and iqi_fit, so converged taps can be read against the least-squares ones directly. Step size is
+ * normalised (NLMS), otherwise the answer would move with the input level. Training is supervised
+ * against the image-free stream: with no reference there is nothing to regress towards on a
+ * one-sided signal, and that is a separate question from what the filter can represent.
+ */
+#define LMS_K 8
+
+typedef struct { float wr[LMS_K], wi[LMS_K]; } lms_t;
+
+static void lms_stream(const float* i32, const float* q32, const float* dr, const float* dq,
+                       float* io, float* qo, int n, int train_n, float mu, lms_t* L)
+{
+    float hi[LMS_K], hq[LMS_K];
+    memset(L, 0, sizeof(*L));
+    memset(hi, 0, sizeof(hi)); memset(hq, 0, sizeof(hq));
+    for (int s = 0; s < n; s++)
+    {
+        for (int k = LMS_K - 1; k > 0; k--) { hi[k] = hi[k - 1]; hq[k] = hq[k - 1]; }
+        hi[0] = i32[s]; hq[0] = q32[s];
+
+        float oi = i32[s], oq = q32[s], p = 0.0f;
+        for (int k = 0; k < LMS_K; k++)
+        {
+            oi += L->wr[k] * hi[k] + L->wi[k] * hq[k];       /* w_k * conj(y[n-k]) */
+            oq += L->wi[k] * hi[k] - L->wr[k] * hq[k];
+            p  += hi[k] * hi[k] + hq[k] * hq[k];
+        }
+        io[s] = oi; qo[s] = oq;
+
+        if (s < train_n)
+        {
+            const float er = dr[s] - oi, eq = dq[s] - oq;
+            const float step = mu / (p + 1e-6f);
+            for (int k = 0; k < LMS_K; k++)
+            {
+                L->wr[k] += step * (hi[k] * er - hq[k] * eq);
+                L->wi[k] += step * (hi[k] * eq + hq[k] * er);
+            }
+        }
+    }
+}
+
+/* signals for the adaptive run. snr_db 120 means "add no noise", so the only thing sitting on the
+ * image side is the front end's own Qc term - which is what the filter is meant to remove. With the
+ * table's 60 dB of added noise the mirror band never empties and every corrector reads the same
+ * floor, which is a property of the metric rather than of the filter. */
+static const es_sig lms_sigs[] = {
+    { "one-sided noise, no added noise", 1,  300.0, 2700.0, 120.0,  300.0, 2700.0, 0.60 },
+    { "CW tone, no added noise",         0, 1000.0, 1000.0, 120.0,  900.0, 1100.0, 0.60 },
+    { "band noise only (a pause)",       2,  100.0, 4000.0, 120.0,  300.0, 2700.0, 0.020 },
+};
+
+static double es_run_lms(const iqi_case* c, const es_sig* sg, int seed, int train_n, float mu)
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    float* dr  = malloc(sizeof(float) * ES_N);
+    float* dq  = malloc(sizeof(float) * ES_N);
+    float* oi  = malloc(sizeof(float) * ES_N);
+    float* oq  = malloc(sizeof(float) * ES_N);
+    lms_t L;
+    es_build(c, sg, i32, q32, dr, dq, seed);
+    lms_stream(i32, q32, dr, dq, oi, oq, ES_N, train_n, mu, &L);
+    const double r = es_ratio_w(oi, oq, sg, 2 * ES_N / 3, 1);
+    free(i32); free(q32); free(dr); free(dq); free(oi); free(oq);
+    return r;
+}
+
+/* iqi_fit can only identify taps it has distinct tones for, and a 2.5 Hz measurement band around a
+ * single CW tone gives it one - it returns 0. The caller used to carry on with zero taps, so the
+ * `ceil` column quietly printed the *uncorrected* ratio for that row. Widen the band handed to the
+ * fit, not the band the metric measures over. */
+static void es_fitband(const es_sig* sg, double* f0, double* f1)
+{
+    *f0 = sg->rlo; *f1 = sg->rhi;
+    if (*f1 - *f0 < 200.0) { *f0 = sg->lo - 100.0; *f1 = sg->hi + 100.0; }
+    if (*f0 < 50.0) *f0 = 50.0;
+}
+
+/* the same metric on the uncorrected stream, so the adaptive columns have a starting point */
+static double es_ratio_unimpaired(const iqi_case* c, const es_sig* sg, int seed)
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, seed);
+    const double r = es_ratio_w(i32, q32, sg, 2 * ES_N / 3, 1);
     free(i32); free(q32);
     return r;
 }
@@ -347,10 +472,63 @@ static const iqi_case es_cases[] = {
     { "-48 dB + 2 % corners",0.16, 0.31, 30e3, 30.6e3, 0.0, 1, "the leak is a curve, not a number" },
 };
 
+static int es_lms_report(void)
+{
+    static const int trains[] = { 4096, 16384, 32768, ES_N };
+    static const float mus[]   = { 0.01f, 0.05f, 0.2f };
+    printf("\niqi-lms: 8-tap widely-linear NLMS, y' = y + sum_k w_k conj(y[n-k]), trained against the\n");
+    printf("         image-free stream, Hann-windowed metric, read after 2N/3 = 0.91 s.\n");
+    for (size_t ci = 0; ci < sizeof(es_cases) / sizeof(es_cases[0]); ci++)
+    {
+        const iqi_case* c = &es_cases[ci];
+        const int shaped = (c->filt && (c->fc_i != c->fc_q || c->dtau_us > 0.0));
+        printf("\n  front end: %s - %s\n", c->name, c->what);
+        for (size_t si = 0; si < sizeof(lms_sigs) / sizeof(lms_sigs[0]); si++)
+        {
+            const es_sig* sg = &lms_sigs[si];
+            double t1[1][2], t8[LMS_K][2];
+            double ff0, ff1;
+            es_fitband(sg, &ff0, &ff1);
+            if (iqi_fit(c, 1, ff0, ff1, t1, 1) <= 0) { printf("    (fit failed)\n"); continue; }
+            double w1 = 0.0;
+            for (double f = sg->rlo; f <= sg->rhi; f += 25.0)
+            { const double r = iqi_resid(c, (const double (*)[2])t1, 1, f); if (r > w1) w1 = r; }
+            const double ceil1 = 10.0 * log10(w1 * w1 + 1e-300);
+            double ceil8 = 0.0;
+            int have8 = 0;
+            if (shaped && iqi_fit(c, LMS_K, ff0, ff1, t8, LMS_K) > 0)
+            {
+                double w8 = 0.0;
+                for (double f = sg->rlo; f <= sg->rhi; f += 25.0)
+                { const double r = iqi_resid(c, (const double (*)[2])t8, LMS_K, f); if (r > w8) w8 = r; }
+                ceil8 = 10.0 * log10(w8 * w8 + 1e-300);
+                have8 = 1;
+            }
+            printf("    %-32s none %6.1f  LS K=1 %8.1f ", sg->name,
+                   es_ratio_unimpaired(c, sg, (int)si), ceil1);
+            if (have8) printf(" LS K=8 %8.1f |", ceil8); else printf(" LS K=8 %8s |", "-");
+            for (size_t mi = 0; mi < sizeof(mus) / sizeof(mus[0]); mi++)
+            {
+                printf("  mu %.2f:", (double)mus[mi]);
+                for (size_t ti = 0; ti < sizeof(trains) / sizeof(trains[0]); ti++)
+                    printf(" %6.1f", es_run_lms(c, sg, (int)si, trains[ti], mus[mi]));
+            }
+            printf("\n");
+        }
+    }
+    printf("                                                              (trained for  4k   16k   32k   64k)\n");
+    printf("\n  `none` is the impaired stream as the metric sees it, the LS columns are the filter's\n"
+           "  capacity computed by a fit that already knows the answer, and the LMS columns are what\n"
+           "  adapting actually reaches in the time available. An LS column shown as `-` is a case where\n"
+           "  eight taps are not identifiable from that band, not a case where eight taps are bad.\n");
+    return 0;
+}
+
 int iqi_est_cmd(int argc, char** argv)
 {
     const char* only = (argc > 1) ? argv[1] : NULL;
     if (only && !strcmp(only, "--self-test")) return iqi_est_selftest();
+    if (only && !strcmp(only, "--lms")) return es_lms_report();
 
     printf("\niqi-est: image vs wanted, dB, with the firmware's own estimator in the loop\n");
     printf("         (fs 48 kHz, block 32, float32, 1.37 s run, measured after the loop filter settles)\n");
@@ -363,8 +541,10 @@ int iqi_est_cmd(int argc, char** argv)
         for (size_t si = 0; si < sizeof(es_sigs) / sizeof(es_sigs[0]); si++)
         {
             const es_sig* sg = &es_sigs[si];
-            /* ceiling: the LS single tap over the measured band */
-            double t[1][2]; if (iqi_fit(c, 1, sg->rlo, sg->rhi, t, 1) <= 0) { t[0][0] = 0.0; t[0][1] = 0.0; }
+            /* ceiling: the LS single tap, fitted over a band wide enough to identify it */
+            double t[1][2], ff0, ff1;
+            es_fitband(sg, &ff0, &ff1);
+            if (iqi_fit(c, 1, ff0, ff1, t, 1) <= 0) { t[0][0] = 0.0; t[0][1] = 0.0; }
             float m1 = 0.0f, m2 = 1.0f, g1 = 0.0f, g2 = 1.0f, w1 = 0.0f, w2 = 1.0f;
             printf("    %-36s", sg->name);
             for (int mi = 0; mi < 5; mi++)
@@ -452,8 +632,26 @@ int iqi_est_selftest(void)
     if (!(au < ce + 8.0))
         printf("FAIL  iqi-est: auto is %.1f dB against a ceiling of %.1f dB on a flat mismatch\n", au, ce), fails++;
 
-    if (!fails) printf("iqi-est: 4 self-checks pass - the corrector's form is complete, a flawless chain is\n");
-    printf("      not made worse by a signal present, gating the moments on a quiet band is worth a lot,\n");
-    printf("      and on a flat mismatch the estimator does reach near the least-squares tap.\n");
+    /* 5. the adaptive claim has to be reproducible, not read off one run: eight trained taps on a
+     *    -48 dB front end must get past -70 dB, which is the figure the whole exercise is about. */
+    const double lms_ok = es_run_lms(flat, &lms_sigs[0], 0, 32768, 0.05f);
+    if (!(lms_ok < -70.0))
+        printf("FAIL  iqi-est: 8-tap NLMS reached only %.1f dB on a -48 dB front end\n", lms_ok), fails++;
+
+    /* 6. and it must not invent leak where there is none: the same do-no-harm rule as check 1,
+     *    applied to the adaptive arm. */
+    const double lms_harm = es_run_lms(good, &lms_sigs[0], 0, 32768, 0.05f);
+    if (!(lms_harm < -100.0))
+        printf("FAIL  iqi-est: 8-tap NLMS left %.1f dB of leak on a flawless chain\n", lms_harm), fails++;
+
+    if (!fails)
+    {
+        printf("iqi-est: 6 self-checks pass - the corrector's form is complete, a flawless chain is\n");
+        printf("      not made worse by a signal present, gating the moments on a quiet band is worth a\n");
+        printf("      lot, on a flat mismatch the estimator does reach near the least-squares tap, and\n");
+        printf("      eight trained taps reach %.0f dB against a %.0f dB front end while leaving an\n",
+               lms_ok, es_ratio_unimpaired(flat, &lms_sigs[0], 0));
+        printf("      already-clean one at %.0f dB.\n", lms_harm);
+    }
     return fails ? 1 : 0;
 }

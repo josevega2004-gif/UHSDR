@@ -266,6 +266,10 @@ iqi-check: digi_bench
 iqi-est: digi_bench
 	@./digi_bench iqi-est
 
+# what an 8-tap widely-linear NLMS reaches when it is allowed to train, against the same ceilings
+iqi-lms: digi_bench
+	@./digi_bench iqi-est --lms
+
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
 
