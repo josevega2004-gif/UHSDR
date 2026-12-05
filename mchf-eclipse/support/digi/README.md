@@ -21,6 +21,7 @@ make -C support/digi record-check # the five non RTTY modes reading a WAV with a
 make -C support/digi iqi     # is the analogue image leak flat across the passband or a curve, and
                           # how many complex conjugate-branch taps a curve would need (ceilings)
 make -C support/digi iqi-check # the four checks that grade the iqi model and its solver (CI)
+make -C support/digi iqi-est # what the radio's own I/Q estimator converges to, against those ceilings
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
 make -C support/digi rtty-ddk2  # the one on air case: a real DDK2 recording off the NA5B WebSDR
 make -C support/digi fixture-align  # per character: what the take sent, what the modem read, and the audio
@@ -3478,3 +3479,80 @@ slope says whether the correction wants 2 taps or 8. One tuned frequency answers
 it at several RF bands afterwards is what tests `iq_adjust[]`'s assumption that the mismatch depends
 on the tuned frequency rather than on the audio offset, which is the assumption this whole section is
 about.
+
+
+## What the estimator itself is worth, `make iqi-est`
+
+iqi.c left an uncomfortable implication. If one complex tap annihilates a *flat* mismatch, and the
+mixer's quadrature error is flat, then a radio measured at -48 dB is either sitting behind a leak that
+is not flat, or behind a tap that never landed where least squares would put it. The second case needs
+no radio to test, so `iqi_est.c` runs the firmware's own arithmetic - same 32-sample blocks, same
+48 kHz, same float32, same 0.003/0.997 loop filter, same `q += M_c1*i` then `i *= M_c2` - against a
+mismatch it knows the answer to, and reports both the measured side ratio and the leak the converged
+coefficients would imply on a matched signal.
+
+The input is built one-sided in the frequency domain (energy above DC only), so anything below DC
+afterwards can only be the image, and the metric needs no assumption about what the signal is.
+
+| front end | input | none | auto | gated | whole | ceil | implied: auto / gated / whole |
+|---|---|---|---|---|---|---|---|
+| flat -48 dB | CW tone 1 kHz | -40.6 | -54.0 | -54.0 | -45.8 | -40.6 | -38.7 / -38.7 / -40.0 |
+| flat -48 dB | USB voice noise | -39.2 | -44.4 | -44.4 | -41.5 | -45.7 | -40.6 / -40.6 / -40.0 |
+| flat -48 dB | voice at 0 dB SNR | -3.2 | -3.2 | -3.2 | -3.2 | -3.2 | -34.5 / -34.5 / -33.9 |
+| flat -48 dB | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-32.9 / -240.0** / -30.2 |
+| flat -80 dB | USB voice noise | -45.5 | -44.4 | -44.4 | -43.8 | -45.7 | -49.5 / -49.5 / -46.0 |
+| flat -80 dB | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-32.8 / -240.0** / -29.1 |
+| flawless analogue | USB voice noise | -45.5 | -44.3 | -44.3 | -43.5 | -45.5 | -62.2 / -62.2 / -53.2 |
+| flawless analogue | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-35.6 / -240.0** / -31.7 |
+| -48 dB + 2 % corners | USB voice noise | -39.0 | -44.3 | -44.3 | -38.8 | -45.4 | -38.1 / -38.1 / -39.3 |
+| -48 dB + 2 % corners | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | -35.3 / -240.0 / -30.9 |
+
+Two rows cannot be read off the side-ratio columns at all, which is worth saying plainly: the 0 dB SNR
+row is pinned at -3.2 dB by the metric's own noise floor (two-sided noise fills the image side), and
+the pause row sits at 0.0 dB no matter how wrong the coefficients get, because a bad mix rotates energy
+between two symmetric halves equally. Those are the rows the last three columns exist for.
+
+### What this found
+
+**The estimator, not the mixer, is the limit during a pause.** On a front end modelled as *flawless* -
+nothing to correct at all - the converged coefficients imply **-35.6 dB** of opposite-sideband leak
+while the band is quiet, which is worse than the -48 dB the manual per-band alignment reaches. Every
+one of the 32-sample blocks on a quiet band is noise, and the moments are describing it, while the
+correction stays applied to the audio. Freezing the moment updates when a block carries nothing takes
+that row to the model's floor, and changes nothing at all when a signal is present (the `gated` column
+equals `auto` everywhere a signal exists, because the gate never fires - that identity is the proof the
+gate is inert in the case it is not meant for).
+
+This is now in the firmware: `AudioDriver_RxHandleIqCorrection` skips the three filter updates, the
+`M_c1`/`M_c2` recomputation and the `teta*_old` handoff when the block RMS is under 0.0032 (-50 dBFS),
+which is well below speech at any usable RF gain, and a wrong freeze only holds the last coefficients
+for a block. Cost: **+136 bytes of text, no RAM, about 0.17 % of the F407** at 48 kHz on the 1.5
+cycles-per-operation model, and it buys back the drift that otherwise accumulates while nobody is
+transmitting - most visibly on a weak-signal band at night, which is exactly when a station finally
+arriving is heard with its opposite sideband on top of it.
+
+**Averaging the moments longer does not help.** `whole` (sum the 32-sample moments raw across a full
+time constant, divide once) is no better than `auto` on any row, and worse on the pause. The problem is
+not the smoothing, it is what is being smoothed.
+
+**The correction's own form is complete, so "mix into the other branch instead" is not a fix.** The
+firmware has two real knobs, `M_c1` and `M_c2`; written complex, `y' = alpha*y + beta*conj(y)` with
+`h = beta/alpha = z/(z+2)`, `z = (M_c2 - 1) + j*M_c1`. Nulling the image asks for `h = -Qc/conj(P)`,
+and that inverts exactly: `z = 2h/(1-h)`. Two real unknowns, two real requirements, and self-check 4
+round-trips it across the band to 1e-9. Earlier I suggested the asymmetry (`only I is ever mixed into Q`)
+might be costing something - measured, it is not.
+
+**On a flat mismatch the estimator is decent.** With the voice-shaped input it converges to
+`M_c1 = -0.00152`, `M_c2 = 0.98285`, which measures -44.4 dB of image against the least-squares tap's
+-45.7 dB - about 1.3 dB left on the table while a signal is present (and ~5 dB by the implied measure). So a -48 dB reading taken *with a signal on* is mostly the analogue front end after all, and
+the route past it is the one iqi.c described - which means measuring whether the real leak is flat or
+sloped, on the radio, with the CW sweep. What this file adds is that the same reading taken *between*
+signals is not the front end's number at all.
+
+### Not modelled
+
+`AudioDriver_RxHandleTwinpeaks` is deliberately out of scope: read at audio_driver.c:2233 it only runs
+inside the post-startup sampling window and asks the main loop to restart the codec; it does not clamp
+`M_c1`/`M_c2`, so it cannot bias a converged estimate. That is a reading of the code, not a test. Also
+not modelled: drift of the mismatch during a block, and the estimator's behaviour across a tuning
+change, which is a 0.22 s settling question and belongs with the same on-air session as the sweep.

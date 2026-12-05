@@ -37,7 +37,7 @@ LIBDIR   = $(AUDIO)
 SHIM     = shim
 
 BENCH_OBJS = digi_bench.o modem_host.o wefax.o navtex.o hellschreiber.o mfsk16.o mfsk8.o \
-             mfsk_common.o olivia.o softdds_host.o iqi.o
+             mfsk_common.o olivia.o softdds_host.o iqi.o iqi_est.o
 DIRDIR   = ../../drivers/digi
 FW_OBJS    = rtty.o audio_agc.o uhsdr_math.o sitor_rx.o hell_rx.o mfsk_rx.o olivia_rx.o
 
@@ -260,6 +260,11 @@ iqi: digi_bench
 
 iqi-check: digi_bench
 	@./digi_bench iqi --self-test
+	@./digi_bench iqi-est --self-test
+
+# what the radio's own Moseley estimator converges to, against the iqi.c ceilings
+iqi-est: digi_bench
+	@./digi_bench iqi-est
 
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift

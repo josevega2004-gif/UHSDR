@@ -56,6 +56,7 @@
 
 
 #include "bench.h"
+#include "iqi.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,16 +90,8 @@ static dcm iq_bw2(double fc, double f)
     return r;
 }
 
-typedef struct
-{
-    const char* name;
-    double eps_db;    /* static amplitude split between the two branches        */
-    double dphi_deg;  /* static quadrature error, deg                           */
-    double fc_i, fc_q;/* post-mixer lowpass corners, Hz. unequal -> FD-IQI      */
-    double dtau_us;   /* differential path delay in the Q branch, microseconds  */
-    int filt;         /* 0: no post-mixer shaping (analytic static case). 1: apply Hi/Hq */
-    const char* what; /* one-line note about what this row is the model of      */
-} iqi_case;
+/* the iqi_case struct itself now lives in iqi.h, so that iqi_est.c grades the radio's estimator
+ * against exactly the same transfer functions this file's ceilings came from */
 
 /* A_i, A_q at one baseband frequency */
 static void iq_branches(const iqi_case* c, double f, dcm* Ai, dcm* Aq)
@@ -250,6 +243,30 @@ static double iq_resid(const iqi_case* c, const dcm* hc, int K, double f)
     dcm cp; cp.re = acc.re * P.re + acc.im * P.im; cp.im = acc.im * P.re - acc.re * P.im;
     const double im = dcm_abs(dcm_add(Qc, cp));
     return im / dcm_abs(P);
+}
+
+/* ---- the shared surface declared in iqi.h, thin wrappers over the statics above ------------- */
+void iqi_PQ(const iqi_case* c, double f, double P[2], double Qc[2])
+{
+    dcm Pd, Qd;
+    iq_AB(c, f, &Pd, &Qd);
+    P[0] = Pd.re; P[1] = Pd.im; Qc[0] = Qd.re; Qc[1] = Qd.im;
+}
+
+int iqi_fit(const iqi_case* c, int K, double f0, double f1, double taps[][2], int maxtaps)
+{
+    if (K < 1 || K > maxtaps) return -1;
+    dcm hc[16];
+    const int r = iq_fit(c, K, f0, f1, hc);
+    for (int k = 0; k < K; k++) { taps[k][0] = hc[k].re; taps[k][1] = hc[k].im; }
+    return r;
+}
+
+double iqi_resid(const iqi_case* c, const double taps[][2], int K, double f)
+{
+    dcm hc[16];
+    for (int k = 0; k < K && k < 16; k++) { hc[k].re = taps[k][0]; hc[k].im = taps[k][1]; }
+    return iq_resid(c, hc, K, f);
 }
 
 typedef struct { double lo, hi; const char* label; } iqi_band;
