@@ -287,7 +287,9 @@ iqi-dilute: digi_bench
 # the statistic - two scratch scripts got the conjugate wrong and returned a plausible -50 dB, so the
 # self-test runs four mismatches of known size and shape through the code that reads a WAV, including
 # two made of mirror-path delay whose curves must null at fs/4 and fs/12. Needs no radio and no ARM
-# toolchain, and refuses any capture whose two channels are the same file.
+# toolchain, and refuses any capture whose two channels are the same file. The fifth section checks the
+# carrier sweep the same way: a tone at +f and one at -f have to give b on each side separately, agree
+# with the noise estimate of the even part, and survive a mistuned carrier.
 iqwav-check:
 	@command -v python3 >/dev/null 2>&1 || { echo "FAIL  python3 is needed for iqwav.py"; exit 1; }
 	@python3 iqwav.py --self-test
@@ -310,6 +312,14 @@ iqwav-pair:
 iqwav-segments:
 	@test -n "$(FILE)" || { echo "usage: make -C support/digi iqwav-segments FILE=capture.wav"; exit 1; }
 	@python3 iqwav.py --segments $(FILE)
+
+# a carrier sweep: b/a* at each offset, the leak at +f and -f measured on its own rather than as an
+# average of the pair, and what a conjugate-branch filter of K taps would leave when it is scored on
+# b(f) as measured instead of on the even half a noise capture is limited to. Pass the +/- files of one
+# band, and optionally a band-noise capture as well for the cross-check of the even part.
+iqwav-tone:
+	@test -n "$(FILES)" || { echo "usage: make -C support/digi iqwav-tone FILES='tone_p1000.wav tone_m1000.wav ...'"; exit 1; }
+	@python3 iqwav.py --tone $(FILES)
 
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift

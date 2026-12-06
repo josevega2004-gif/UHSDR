@@ -4091,3 +4091,68 @@ order of magnitude more than the noise in it, is the trade.
 One figure worth keeping in mind for whatever is measured next: the worst leak anywhere in this tree is
 the 10 m 1-2 kHz bin, -13.9 dB, before correction. If the tone sweep is ever priced, it should start
 there.
+
+## The carrier sweep, `make iqwav-tone FILES=...`
+
+Everything above this line measures the leak with noise, and noise has the limitation the previous
+section found: `Z(f) = E[Y(+f)Y(-f)]` is symmetric in `f`, so a capture of static can only ever report
+`(b(+f) + b(-f))/2`, whatever the front end is doing. A carrier does not have that problem. A tone at
+`+f0` puts `a(+f0)A` in the `+f0` bin and `b(-f0)conj(A)` in the `-f0` bin, so the single ratio
+
+    q = Y(-f0) / conj(Y(+f0)) = b(-f0) / conj(a(+f0))
+
+is one frequency's leak, the unknown carrier amplitude and phase cancel, and nothing absolute is needed.
+A tone at `-f0` reports the other side. Run one on each side of the tuned frequency and `b(+f)` and
+`b(-f)` come apart, which means the even half that noise measures and the odd half it cannot are both
+on the table, separately, and `|odd|/|even| > 0.7` says the curve from a noise capture has been
+describing the smaller of the two.
+
+The window handles the carrier not sitting exactly on a bin. The phase reference is taken from the
+middle of the frame, so a mistuned `f0` leaves a *real* factor in both bins and the ratio is untouched
+by it; the self-test runs a 0.4-bin mistune and requires size and angle to survive to 2%, which is the
+property that makes a 30-second capture with a hand-tuned VFO usable at all. The estimate is made per
+frame and the median taken, so a station sitting in the mirror bin moves the reported scatter rather
+than the number, and one interferer out of the seven hundred frames a 30-second capture contains is not
+going to carry the median anywhere.
+
+What it buys, in the order it matters:
+
+- a `kmax` table scored against measured `b(f)` rather than against the even part of it, which is the
+  only tap count in this tree that can be taken at face value, because it is graded on the quantity the
+  interfering image actually lands on. It carries a held-out column that prints `n/a` when the sweep is
+  thinner than the fit needs, so eight taps against six offsets cannot be reported as a result.
+- the even part of the leak from a completely different equipment path - a transmitter's carrier rather
+  than the receive band's noise - and the sweep prints it beside the band-noise curve at the same
+  offsets. Agreement is the cross-check the even-part argument has been waiting for; disagreement is a
+  bug, and in which of the two it is.
+- whether the nulls in a noise curve are rejection or `cos(2 pi f D / fs)` crossing zero. Every null in
+  a noise curve is a prediction that the true image behind it has not moved; a single tone on the far
+  side of that null tests the sentence.
+
+The offsets are chosen so that a null names a mirror delay close to a whole number of samples: the
+null sits at `fs / 4D`, so an offset of 3000 Hz means 4 samples between the two paths, 4000 Hz means 3,
+6000 Hz means 2. Reading a dip at a place that predicts a delay, and finding the tone confirms it, is a
+different kind of answer from a dip that the tone says was already flat.
+
+Nothing has been captured yet, and the tool is validated against the model rather than against the
+radio: the self-test's fifth section runs tones at 1000 and 4000 Hz through four front ends of known
+shape, and requires the tone's even part to match the model to 0.05 of the leak, the odd half to match
+too, the noise estimator to agree within 1.5 dB wherever the even part is real, and - where it is not,
+which is the delay case at its own null - requires the two to disagree in the direction the bias floor
+predicts. That is the standard the capture has to meet.
+
+To make it takes about half an hour at the radio and no rebuild. On 10 m, which already gave the worst
+leak measured anywhere in this tree (`iqpostcorrection_off_10.wav`, whose 1-2 kHz bin reads -13.9 dB
+before correction): tune a clear frequency, auto correction off so the table describes the front end
+rather than the corrector, filter path and width left exactly as that capture had them, then 30 seconds
+at each of eight offsets either side of the tuned frequency - 500, 800, 1200, 1800, 2500, 3000, 4000,
+6000 Hz. Name them for band and sign, `tone10_p1200.wav` and `tone10_m1200.wav`, because that sign is
+where every answer here lives:
+
+    make -C support/digi iqwav-tone FILES='tone10_p500.wav tone10_m500.wav ...'
+
+A band-noise capture of the same settings can go in the same list; it will be taken as the cross-check
+rather than as a failed tone search. The transmitter is better steady than perfectly on pitch - a
+hand-tuned VFO a few Hz off costs nothing, which is the point of the centred phase reference - and one
+tone per offset per side is enough: the estimate is a median over about 700 frames, and the spread
+beside it is what tells you whether that capture was steady and the mirror band was empty.

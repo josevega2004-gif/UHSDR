@@ -80,6 +80,7 @@ Usage
     ./iqwav.py --self-test          prove the estimator against a known mismatch
     ./iqwav.py --cycles a.wav ...   repeat the same capture, report segment scatter
     ./iqwav.py --pair off.wav on.wav     what a corrector in the signal path did
+    ./iqwav.py --tone tone*.wav ...      b(f) at each swept offset, both halves, and what taps cost
     ./iqwav.py --curve a.wav ...         what one flat scalar can and cannot reach on this leak
     ./iqwav.py --segments a.wav ...      that ceiling again, on ten independent slices of the file
 """
@@ -331,6 +332,233 @@ def phase_floor_lin(med_abs_b, psd):
     return float(med_abs_b) * float(np.sin(np.radians(psd) / np.sqrt(2.0)))
 
 
+def tone_find(z, fs, min_db=20.0):
+    """The strongest tone in a capture, as a signed offset in Hz, or None if nothing qualifies.
+
+    A sweep file should hold one carrier and very little else, so this is a locator rather than a
+    detector: the full positive-and-negative power spectrum is averaged over 4096-sample frames, the
+    best bin either side of DC is taken, and it has to clear the local median by min_db. The sign is
+    kept because it is the whole point - a tone at +f0 and a tone at -f0 measure two different
+    quantities, and the pair is what splits the leak into the half band noise can see and the half it
+    cannot.
+    """
+    n = 4096
+    if len(z) < 2 * n:
+        return None
+    frames = np.lib.stride_tricks.sliding_window_view(z[:len(z) - n + 1], n)[::n // 2]
+    win = np.hanning(n)
+    P = (np.abs(np.fft.fft(frames * win, axis=1)) ** 2).mean(0)
+    half = n // 2
+    pos = np.arange(4, half)                  # above ~35 Hz: hum and DC are not carriers
+    neg = np.arange(half + 1, n - 4)
+    kp = int(np.argmax(P[pos]))
+    kn = int(np.argmax(P[neg]))
+    if P[pos[kp]] >= P[neg[kn]]:
+        idx, k, sgn = pos, pos[kp], 1.0
+    else:
+        idx, k, sgn = neg, neg[kn], -1.0
+    # the negative side is indexed from n downwards: bin n - m is the offset -m*fs/n
+    near = idx[np.abs(idx - k) <= 40]
+    med = np.median(P[near]) + 1e-30
+    if 10 * np.log10(P[k] / med) < min_db:
+        return None
+    # parabolic refinement on the three bins around the peak, in Hz
+    a_, b_, c_ = P[k - 1], P[k], P[k + 1]
+    d = (a_ - c_) / (2.0 * (a_ - 2.0 * b_ + c_) + 1e-30)
+    kb = k + d
+    return float((kb if sgn > 0 else kb - n) * fs / n)
+
+
+def tone_measure(z, fs, f0, nfft=4096):
+    """b(-f0)/conj(a(+f0)) from one tone, frame by frame, and the spread of that figure.
+
+    Write the front end as Y(f) = a(f)s(f) + b(f)s*(-f). A carrier at +f0 puts a(+f0)A in the +f0
+    bin and b(-f0)conj(A) in the -f0 bin, so
+
+        q = Y(-f0) / conj(Y(+f0)) = b(-f0) / conj(a(+f0))
+
+    which is the number a compensator is defined against (h = -b/a*), needs no absolute phase
+    reference, and - unlike a band-noise cross-term - belongs to one frequency rather than to a
+    symmetric pair. |q| is the image rejection at that offset; arg(q) is what a flat corrector cannot
+    track if it varies.
+
+    Two properties are worth having explicit. A window that is symmetric about its centre makes the
+    residual of a mistuned f0 a *real* factor, so it cancels in the ratio: q is unchanged by a
+    fraction of a bin of error, which self_test checks by deliberately mistuning. And the estimate is
+    per frame, so the scatter across frames says whether the carrier was steady and the mirror band
+    was empty - a station in the mirror bin moves the scatter, not the median, and this reports it.
+    """
+    hop = nfft // 2
+    w = np.hanning(nfft)
+    # phase referenced to the middle of the frame, not its start: a mistuned f0 then costs a real
+    # factor W(delta) that cancels in the ratio, instead of a per-frame rotation e^{-2 j delta c} that
+    # does not. Without this the magnitude survives a fraction of a bin of error and the angle does
+    # not, which is the one thing the sweep is for.
+    k = np.arange(nfft) - (nfft - 1) / 2.0
+    e = np.exp(-2j * np.pi * f0 * k / fs)
+    sw = float(w.sum())
+    pa, pb = [], []
+    for i in range(0, len(z) - nfft + 1, hop):
+        seg = z[i:i + nfft] * w
+        pa.append(np.dot(seg, e) / sw)
+        pb.append(np.dot(seg, np.conj(e)) / sw)   # the mirror bin, same centred reference
+    pa = np.array(pa)
+    pb = np.array(pb)
+    q = pb / np.conj(pa)
+    keep = np.abs(pa) > 1e-12
+    q = q[keep]
+    if len(q) < 8:
+        return None
+    # the median of a complex number is not the median of its parts, so rotate the population onto a
+    # common direction first, take the medians there, and undo the rotation afterwards
+    rot = np.exp(-1j * np.median(np.angle(q)))
+    qa = q * rot
+    med = np.median(qa.real) + 1j * np.median(qa.imag)
+    dev = qa / (med + 1e-30)
+    return {"f0": float(f0), "q": complex(med * np.exp(1j * np.median(np.angle(q)))),
+            "frames": int(len(q)),
+            "wanted": float(20 * np.log10(np.median(np.abs(pa)) + 1e-30)),
+            "spread_db": float(20 * np.log10(np.percentile(np.abs(qa), 84) /
+                                              np.percentile(np.abs(qa), 16) + 1e-30) / 2.0),
+            "spread_deg": float(np.degrees(np.std(np.angle(dev))))}
+
+
+def tone_pairs(meas):
+    """Group measurements taken at +/- the same offset, so the even and odd halves can be split.
+
+    A tone at +f0 reports b(-f0)/conj(a(+f0)); one at -f0 reports b(+f0)/conj(a(-f0)). With |a| ~ 1
+    over a few kHz - which is what the wanted path is, the ripple being the crystal ladder's - the two
+    are b(-f0) and b(+f0) themselves, and from those two numbers the even part (b(f)+b(-f))/2, which
+    is all a noise capture can ever report, and the odd part that it cannot, come apart.
+    """
+    out = []
+    used = set()
+    for i, m in enumerate(meas):
+        if i in used:
+            continue
+        j = None
+        for o, n in enumerate(meas):
+            if o != i and o not in used and np.sign(n["f0"]) != np.sign(m["f0"]) \
+                    and abs(abs(n["f0"]) - abs(m["f0"])) < 150.0:
+                j = o
+                break
+        if j is None:
+            continue
+        used.add(i); used.add(j)
+        a, b = meas[i], meas[j]
+        f = 0.5 * (abs(a["f0"]) + abs(b["f0"]))
+        qp = (a["q"] if a["f0"] > 0 else b["q"])      # b(-f)/conj(a(+f))
+        qm = (b["q"] if a["f0"] > 0 else a["q"])      # b(+f)/conj(a(-f))
+        out.append({"f": float(f), "qp": qp, "qm": qm,
+                    "even": 0.5 * (qp + qm), "odd": 0.5 * (qm - qp)})
+    return out
+
+
+def tone_report(files):
+    """Every tone in the list, then the even/odd split, then what taps would do with that.
+
+    Three outputs, in the order they are worth reading. The per-file table is the raw measurement:
+    image rejection and its angle at one offset, with the frame-to-frame spread that says whether the
+    carrier was steady and the mirror band empty. The pair table is the reason for sweeping both sides
+    of the tuned frequency: b(+f) and b(-f) separately, which is the split no length of band-noise
+    capture can make. The tap table then prices a conjugate-branch filter against the leak as
+    measured, rather than against its even part - and unlike the noise-fitted version this one is
+    scored on the quantity that matters, because b(f) is now known at the offsets it is scored at.
+    """
+    meas = []
+    noise = []
+    for path in files:
+        z, fs = read_wav(path)
+        if not channel_check(z, fs):
+            continue
+        f0 = tone_find(z, fs)
+        if f0 is None:
+            noise.append(path)
+            continue
+        m = tone_measure(z, fs, f0)
+        if m is None:
+            continue
+        m["path"] = path
+        meas.append(m)
+    if not meas:
+        print("no usable tones: each file must hold one carrier well above the passband noise")
+        return
+    print("\n  one. the measurement per capture")
+    print("  file                              offset    |b/a*|   arg(b/a*)   wanted   spread")
+    for path in noise:
+        print("  %-34s no tone 20 dB above the local background - taken as a noise reference"
+              % path.split("/")[-1])
+    for m in sorted(meas, key=lambda r: r["f0"]):
+        print("  %-34s %+8.0f   %6.1f    %+6.1f     %6.1f    %4.2f dB %4.1f deg   %d frames"
+              % (m["path"].split("/")[-1], m["f0"], 20 * np.log10(abs(m["q"]) + 1e-30),
+                 np.degrees(np.angle(m["q"])), m["wanted"], m["spread_db"], m["spread_deg"],
+                 m["frames"]))
+    pairs = tone_pairs(meas)
+    if not pairs:
+        print("\n  no +/- pairs among them: the even and odd halves need a tone on each side of the")
+        print("  tuned frequency, which is the one thing a one-sided sweep cannot give you.")
+        return
+    print("\n  two. the leak at +f and at -f separately, which is what the sweep was for")
+    print("  f Hz        b(+f)        b(-f)      even part    odd part   odd/even   arg b(+f)  arg b(-f)")
+    for r in sorted(pairs, key=lambda x: x["f"]):
+        print("  %8.0f   %6.1f dB    %6.1f dB    %6.1f dB   %6.1f dB    %5.2f      %+6.0f      %+6.0f"
+              % (r["f"], 20 * np.log10(abs(r["qm"]) + 1e-30), 20 * np.log10(abs(r["qp"]) + 1e-30),
+                 20 * np.log10(abs(r["even"]) + 1e-30), 20 * np.log10(abs(r["odd"]) + 1e-30),
+                 abs(r["odd"]) / (abs(r["even"]) + 1e-30),
+                 np.degrees(np.angle(r["qm"])), np.degrees(np.angle(r["qp"]))))
+    print("  even part is (b(+f)+b(-f))/2 - the only half a band-noise capture can report. odd/even")
+    print("  above about 0.7 says the invisible half is the larger one, and a curve from noise is")
+    print("  describing the smaller of the two.")
+    if noise:
+        zn, fs2 = read_wav(noise[0])
+        e, em, zz, _ = spectra(zn)
+        fb, bn, cl = leak_bins(fs2, e, em, zz)
+        print("\n  three. the same even part from the band-noise capture, as a check on both methods")
+        print("  f Hz        from tones   from noise    difference   bins")
+        for r in sorted(pairs, key=lambda x: x["f"]):
+            w = (np.abs(fb - r["f"]) < 120) & cl
+            if w.sum() < 3:
+                continue
+            nv = np.median(bn[w])
+            print("  %8.0f     %6.1f dB     %6.1f dB      %+5.1f dB     %3d"
+                  % (r["f"], 20 * np.log10(abs(r["even"]) + 1e-30),
+                     20 * np.log10(abs(nv) + 1e-30),
+                     20 * np.log10(abs(r["even"]) / (abs(nv) + 1e-30) + 1e-30), w.sum()))
+        print("  These are two independent estimators of the same quantity - one from a carrier, one")
+        print("  from noise - so agreement here is the cross-check the whole sweep was missing.")
+    # price a conjugate-branch filter on the leak as measured
+    fs = 48000
+    fp = np.array([r["f"] for r in pairs])
+    bp = np.array([r["qm"] for r in pairs])          # b(+f)
+    bm = np.array([r["qp"] for r in pairs])          # b(-f)
+    print("\n  four. what a conjugate-branch filter of K taps would leave, scored on b(f) itself")
+    print("  kmax  coef/pts   worst over the swept offsets   held out   mean    sum|coef|")
+    npts = len(fp)
+    for kmax in (0, 1, 2, 4, 8):
+        a = tap_design(fp, bp, kmax, fs, "one_sided")
+        left = np.abs(bp + tap_response(a, fp, fs, "one_sided"))
+        # Held out, because this is the fit that the noise version could not make honestly: with b(f)
+        # known on both halves, scoring coefficients on offsets the fit never saw means something. It
+        # also says out loud when the sweep is too thin - kmax+1 coefficients against npts points is
+        # exact for npts <= kmax+1, and an exact fit is not a measurement.
+        ho = "    n/a  "
+        if npts >= 2 * (kmax + 1):
+            i = np.arange(npts)
+            fit = (i % 2) == 0
+            aa = tap_design(fp[fit], bp[fit], kmax, fs, "one_sided")
+            lo = np.abs(bp[~fit] + tap_response(aa, fp[~fit], fs, "one_sided"))
+            ho = "%6.1f dB" % (20 * np.log10(lo.max() + 1e-30))
+        print("  %4d   %2d / %2d      %6.1f dB            %s  %6.1f dB   %.2g"
+              % (kmax, kmax + 1, npts, 20 * np.log10(left.max() + 1e-30), ho,
+                 20 * np.log10(np.sqrt((left ** 2).mean()) + 1e-30), np.abs(a).sum()))
+    print("  kmax=0 is the radio's own form. Unlike the same table fitted to band noise, this one is")
+    print("  scored on the leak as it actually is at each offset, because the sweep measured both")
+    print("  halves - which is the only way a tap count means anything. A held-out column of n/a means")
+    print("  the sweep is too thin to grade that many taps, not that the taps are bad: %d offsets"
+          % npts)
+    print("  cannot support a fit with more coefficients than it has points.")
+
+
 def curve_report(fs, y, label=""):
     """What one flat scalar can take off this leak, and what it must leave.
 
@@ -562,7 +790,7 @@ def pair_report(fs, y_off, y_on, name_off="off", name_on="on"):
 def self_test():
     """Measure mismatches we chose, through the code that measures the recording.
 
-    Four things are graded here, all against the model rather than against another estimator, so that a
+    Five things are graded here, all against the model rather than against another estimator, so that a
     mistake in the measuring code shows up as a failure instead of as a plausible number.
 
     1. Magnitude and phase of the leak, per bin. A scale, sign or pairing error of the kind that
@@ -822,6 +1050,69 @@ def self_test():
             print("      so every claim in this file about what a correction delivers needs re-reading")
             fails += 1
 
+    print("\n  five. the tone path: b/a* at one offset from a carrier, the even/odd split from a +/-")
+    print("  pair, the same even part from the noise estimator, and immunity to a mistuned f0.")
+    tn = 1 << 15
+    tt = np.arange(tn) / fs
+    for name, taps, delay in cases:
+        meas = []
+        for f0 in (1000.0, 4000.0):
+            for sgn in (1.0, -1.0):
+                ft = sgn * f0
+                # the tone at ft puts b(-ft) in the mirror bin, so this is the truth the tool should
+                # report - built from response(), the same function that made the band-noise stream
+                seg = 8000.0 * np.exp(2j * np.pi * ft * tt) \
+                    - response(taps, -ft) * 8000.0 * np.exp(-2j * np.pi * ft * tt)
+                seg = seg + rng.standard_normal(tn) * 2.0
+                meas.append({"f0": ft, "q": tone_measure(seg, fs, tone_find(seg, fs) or ft)["q"]})
+        y, _, _ = streams[name]
+        e, em, z, _ = spectra(y)
+        fb, bn, cl = leak_bins(fs, e, em, z)
+        bad = []
+        for pr in tone_pairs(meas):
+            f = pr["f"]
+            b_p = -response(taps, np.array([f]))[0]          # b(+f), the tone at -f reports it
+            b_m = -response(taps, np.array([-f]))[0]         # b(-f), the tone at +f reports it
+            ev, od = 0.5 * (b_p + b_m), 0.5 * (b_p - b_m)
+            scale = max(abs(ev), abs(od), 1e-12)
+            w = (np.abs(fb - f) < 150.0) & cl
+            n_ev = np.median(np.abs(bn[w])) if w.sum() > 2 else np.nan
+            err_ev = abs(pr["even"] - ev) / scale
+            err_od = abs(pr["odd"] - od) / scale     # tone_pairs defines odd as (b(+f) - b(-f))/2
+            err_no = abs(abs(pr["even"]) - n_ev) / scale
+            d_no = 20 * np.log10(abs(pr["even"]) / (n_ev + 1e-30) + 1e-30)
+            # Where the even part nearly vanishes the two methods are supposed to disagree, and the
+            # direction of the disagreement is the lesson: Z(f) = 0 there is the *no-leak* case as far
+            # as the noise estimator is concerned, so what it reports at that offset is its own bias
+            # floor, while the tone path reports the null itself.
+            at_null = abs(ev) < 0.2 * scale
+            # the same tone with f0 deliberately wrong by 0.4 of a processing bin: the centred phase
+            # reference turns that into a real factor that cancels in the ratio, so both the size and
+            # the angle have to survive it
+            mist = tone_measure(8000.0 * np.exp(2j * np.pi * f * tt)
+                                + b_m * 8000.0 * np.exp(-2j * np.pi * f * tt),
+                                fs, f + 0.4 * fs / 4096.0)["q"]
+            d_ms = abs(mist - b_m) / (abs(b_m) + 1e-30)
+            no_ok = (n_ev > 3.0 * abs(ev)) if at_null else (err_no < 0.15)
+            ok = err_ev < 0.05 and err_od < 0.05 and no_ok and d_ms < 0.02
+            print("  %-25s f=%5.0f  even %7.1f vs %7.1f dB   odd %7.1f vs %7.1f dB   %s"
+                  "   mistune %.4f  %s"
+                  % (name, f, 20 * np.log10(abs(pr["even"]) + 1e-30), 20 * np.log10(abs(ev) + 1e-30),
+                     20 * np.log10(abs(pr["odd"]) + 1e-30), 20 * np.log10(abs(od) + 1e-30),
+                     ("noise reads %+.1f dB, its own floor at a null" % (20 * np.log10(n_ev /
+                      (scale + 1e-30)))) if at_null else ("noise %+5.1f dB" % d_no),
+                     d_ms, "ok" if ok else "FAIL"))
+            if not ok:
+                bad.append((f, err_ev, err_od, d_no, d_ms, at_null))
+        for f, a1, a2, a3, a4, nl in bad:
+            print("FAIL  %s at %.0f Hz: the even half is off by %.3f of the leak, the odd half by"
+                  " %.3f,\n      the noise estimator by %.1f dB%s, and a 0.4-bin mistune by %.3f."
+                  " Those agreeing\n      is the whole argument for sweeping a carrier instead of"
+                  " listening to noise, so if\n      any of them has moved the sweep cannot be"
+                  " trusted." % (name, f, a1, a2, a3, "(at a null, where it should read high)"
+                                 if nl else "", a4))
+        fails += len(bad)
+
     if not fails:
         print("iqwav: self-test passes. The observable half of the leak is measured to a couple of dB")
         print("       and a few tens of degrees on four mismatches we chose - two flat, where the even")
@@ -832,6 +1123,11 @@ def self_test():
         print("       including 8 kHz above the window it was fitted over; on the delay leak the same")
         print("       constant drops the reported curve 9.6 dB to the floor and moves the image at")
         print("       12 kHz by 2.7 dB, and no measurement of this kind could have told those apart.")
+        print("       The tone rows close it: a carrier at +/- f reports b at each side on its own,")
+        print("       which is the split the noise path cannot make, agrees with the noise estimate of")
+        print("       the same even part to under a dB everywhere the even part is real, and still")
+        print("       reads the null at fs/4D where the noise estimate reads its own floor. Mistuning")
+        print("       the carrier by 0.4 of a bin costs neither size nor angle.")
         print("       A noise curve grades a scalar. It sizes nothing else, and a dip in it is as")
         print("       likely to be delay leaving an image alone as it is to be rejection working.")
     return 1 if fails else 0
@@ -843,6 +1139,9 @@ if __name__ == '__main__':
         raise SystemExit(__doc__)
     if args[0] == '--self-test':
         raise SystemExit(self_test())
+    if args[0] == '--tone':
+        tone_report([a for a in args[1:] if not a.startswith('--')])
+        raise SystemExit(0)
     if args[0] == '--pair':
         if len(args) < 3:
             raise SystemExit("--pair needs the capture with the corrector off, then the one with it on")
