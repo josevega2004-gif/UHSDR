@@ -3789,25 +3789,44 @@ win. If more rejection is available on this band it is in taps, which is the oth
 
 ### The ceiling belongs to the capture
 
-That last column is worth holding loosely, because it moved 3.4 dB between two 40 m runs and neither
-move was noise. `make iqwav-segments FILE=...` re-measures 300-8000 Hz ten times over one capture,
-each slice an independent noise realisation of the same hardware:
+That last column is worth holding loosely. `make iqwav-segments FILE=...` re-measures 300-8000 Hz ten
+times over one capture, each slice an independent noise realisation of the same hardware:
 
 ```
-corrector off, 10 x 30 s   leak   -23.1 -22.9 -22.8 -23.0 -23.0 -23.0 -23.1 -23.1 -22.9 -23.0
-                           leaves -25.0 -24.9 -24.7 -25.0 -25.0 -25.0 -25.0 -25.0 -24.8 -24.9   spread 0.30 dB
-corrector on, 10 x 30 s    leaves -25.0 -25.1 -25.1 -24.9 -25.0 -24.8 -24.9 -24.9 -24.9 -24.8   spread 0.27 dB
-40 m raw, 4 Dec, 10 x 60 s  leak  -22.6 -22.6 -22.3 -22.3 -22.2 -22.4 -22.2 -22.4 -22.5 -22.4
-                           leaves -28.5 -28.4 -28.8 -28.3 -28.9 -28.9 -28.4 -28.7 -28.5 -28.5   spread 0.60 dB
+fw-mchf-iqpost.bin, corrector off, 10 x 30 s
+   leak   -23.1 -22.9 -22.8 -23.0 -23.0 -23.0 -23.1 -23.1 -22.9 -23.0
+   leaves -25.0 -24.9 -24.7 -25.0 -25.0 -25.0 -25.0 -25.0 -24.8 -24.9              spread 0.30 dB
+fw-mchf-iqpost.bin, corrector on, 10 x 30 s
+   leaves -25.0 -25.1 -25.1 -24.9 -25.0 -24.8 -24.9 -24.9 -24.9 -24.8              spread 0.27 dB
+convolution build (image unknown), 40 m, 10 x 60 s
+   leak   -22.6 -22.6 -22.3 -22.3 -22.2 -22.4 -22.2 -22.4 -22.5 -22.4
+   leaves -28.5 -28.4 -28.8 -28.3 -28.9 -28.9 -28.4 -28.7 -28.5 -28.5              spread 0.60 dB
 ```
 
 Inside a file the ceiling is good to about half a decibel - steadier than the estimator that produced
-it. Between files on different days the *same* statistic on the *same* band differs by 3.4 dB, while
-the leak itself agrees to 0.6 dB. So the -25.1 in the table is not a property of the quadrature
-modulator: it is a property of whatever the phase-vs-offset curve happened to look like that
-afternoon, and the correct statement is "the shipped correction sat on its own capture's ceiling",
-not "this radio cannot do better than -25 at 40 m". `--pair` and `--curve` on one matched pair stay
-valid, because the two changes cancel; nothing on this page should be compared across days.
+it. Between the two 40 m runs the *same* statistic differs by 3.4 dB, while the leak itself agrees to
+0.6 dB. That gap is not a settled question, because the two runs are not the same measurement. The
+300 s pair was `fw-mchf-iqpost.bin`. The 600 s file is from the build the radio was running before
+it, which had `USE_CONVOLUTION` and `CONVOLUTION_LINEAR_PHASE` compiled in - `fw-mchf-convship.map`
+carries the `conv_blocks` array, and so do `convmeasure`, `convmeasurelinear`, `convmeasure128`,
+`convmeasurefast`; `convoff`, `stock`, `iqpost` and `fw-mchf` do not. The linear-phase variant is a
+compile-time switch on top of that (`CONVOLUTION_LINEAR_PHASE` in `uhsdr_board_config.h:120`,
+commented out in the tree as it stands).
+
+What that does *not* explain is the recorded stream itself. The convolution is fed at
+`audio_driver.c:3034` from `adb.iq_buf` after decimation; the raw tap sits at the top of the function
+reading `src`, and the iqpost tap sits at 2945 after `AudioDriver_RxHandleIqCorrection`. Both are
+upstream of the filter, so the samples both captures recorded came out of the same analogue front
+end at the same rate. Whatever moved the ceiling by 3.4 dB, the FIR that the older image is known to
+have carried is not it, and the remaining candidates are the things never recorded alongside a
+capture: filter path and width, RF gain, preselector, translate mode, and the band's own sky.
+
+So the defensible version of the claim is narrow: "the shipped correction sat on its own capture's
+ceiling", where its own capture means the matched 300 s pair taken on the same boot with the same
+settings. Not "this radio cannot do better than -25 at 40 m", and nothing from two different images
+should be put in the same table at all. Repeating the pair on a second band, same boot and same
+filter path both halves, is what would turn -25.1 into a number about the radio instead of about an
+afternoon.
 
 `--curve` now prints the reason beside the number, as "phase noise floor": the residual a *perfectly*
 flat leak is still forced to by this estimator's own phase scatter, converted as
