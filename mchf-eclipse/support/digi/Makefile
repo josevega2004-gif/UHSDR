@@ -270,6 +270,11 @@ iqi-est: digi_bench
 iqi-lms: digi_bench
 	@./digi_bench iqi-est --lms
 
+# what the second, direct branch of a widely-linear equaliser buys - with a direct-only control that
+# measures how much of any movement is the supervised metric being shaped rather than an image cancelled
+iqi-wl: digi_bench
+	@./digi_bench iqi-est --wl
+
 # the mismatch curve from band noise alone: no generator, no attenuator, minutes instead of seconds
 iqi-noise: digi_bench
 	@./digi_bench iqi-est --noise

@@ -20,9 +20,11 @@ make -C support/digi floors-2k5-check # the points this file quotes, measured ag
 make -C support/digi record-check # the five non RTTY modes reading a WAV with a long lead
 make -C support/digi iqi     # is the analogue image leak flat across the passband or a curve, and
                           # how many complex conjugate-branch taps a curve would need (ceilings)
-make -C support/digi iqi-check # the ten checks that grade the iqi model, its solver and the adaptive arm (CI)
+make -C support/digi iqi-check # the eleven checks that grade the iqi model, its solver and the adaptive arm (CI)
 make -C support/digi iqi-est # what the radio's own I/Q estimator converges to, against those ceilings
 make -C support/digi iqi-lms # what an eight-tap trained equaliser reaches from the same starting point
+make -C support/digi iqi-wl  # what the second, direct branch of that equaliser adds - and what the metric
+                          # would pay for shaping alone if it could not cancel anything
 make -C support/digi iqi-noise # the mismatch curve from band noise alone, in minutes rather than seconds
 make -C support/digi iqi-dilute # how much post-mixer noise the estimate tolerates before it flatters
 make -C support/digi oracle-check # the capture half, self-tested: the stream rules and the band maths, no network
@@ -3631,6 +3633,74 @@ before decimation, so the numbers are per-sample-of-stream and do not shrink wit
 still the CW sweep's question, whether the taps stay valid across a band change or a warm-up is
 unmeasured, and the training reference does not exist yet outside the bench.
 
+
+## What the second branch of a widely-linear equaliser is worth, `make iqi-wl`
+
+The claim under test is the usual one: a conjugate-branch filter cancels the image, adding a direct
+branch on `x[n]` makes the correction complete, and the two together reach further than the conjugate
+branch alone - 45-50 dB of hardware mismatch down to 70-90 dB. `iqi_est.c --wl` runs the filter that
+implements it, `y' = a (*) y + b (*) conj(y)` with 8 complex taps on each branch, in three arms on the
+same streams and the same supervised, band-limited reference the `--lms` table uses:
+
+* **conj** - `b` adapts, `a` frozen at delta. This is the radio's own corrector given memory, and the
+  arm the published `--lms` figures were measured with; the refactor had to reproduce them bit for bit,
+  and does (-70.9 at 4k samples and mu 0.05, -95.6 at 64k and mu 0.20, -163.6 on the flawless chain).
+* **direct** - `a` adapts, `b` frozen at zero. The control, and the reason this arm exists: a direct
+  branch cannot cancel an image, but the reference only holds the wanted band, so an 8-tap FIR on
+  `x[n]` could raise the measured rejection by *shaping* the wanted path. Any gain the two-branch arm
+  shows has to be read against this row.
+* **both** - the widely-linear filter.
+
+mu 0.05, trained 16k / 64k samples, dB of image rejection (more negative is better), the four
+"band noise only (a pause)" rows omitted because the metric reads -0.2 dB there whatever the filter
+does - there is nothing in the receive band to reject:
+
+| front end | input | none | conj | direct | both |
+|---|---|---|---|---|---|
+| flat -48 dB mixer | one-sided noise | -40.4 | -76.4 / -90.3 | -40.4 / -40.3 | -73.9 / -90.8 |
+| flat -48 dB mixer | CW tone | -40.4 | -97.5 / -169.7 | -40.6 / -41.0 | -113.5 / -169.4 |
+| flat -80 dB mixer | one-sided noise | -60.4 | -95.0 / -111.6 | -60.4 / -60.2 | -93.9 / -110.8 |
+| flat -80 dB mixer | CW tone | -60.4 | -135.8 / -171.2 | -60.4 / -60.3 | -134.0 / -170.9 |
+| flawless analogue | one-sided noise | -163.6 | -163.6 | -163.6 | -163.6 |
+| flawless analogue | CW tone | -171.1 | -171.1 | -171.1 | -171.1 |
+| -48 dB + 2 % corners | one-sided noise | -40.1 | -87.9 / -97.0 | -40.2 / -40.1 | -92.2 / **-100.9** |
+| -48 dB + 2 % corners | CW tone | -40.2 | -97.0 / -170.3 | -40.5 / -40.9 | -117.3 / -170.0 |
+
+**Over the eight rows that hold something to reject, the second branch buys +0.3 dB once trained.** The
+best single row is +3.9 dB, on the shaped front end with noise; two rows go backwards by 0.3 and 0.8
+dB, which is gradient noise from twice the parameter count on a leak that was never the direct
+branch's to remove. That is what the algebra predicts: `b'(f) = W(f)b(f) + G(f)a*(-f)`, so with the
+direct branch held at 1 the conjugate branch can already put the image term to zero per bin, and a
+free `W` adds no degree of freedom the cancellation needs.
+
+**The control moved the metric by +0.1 dB**, so the confound did not fire - but only partly because
+there was nothing for the branch to do: this model's wanted path is flat, `a` starts at delta and the
+reference is that same path, so the converged response is `a(+1.5k) = +0.0 dB, a(-1.5k) = +0.0 dB` on
+every row. On a real radio the wanted path carries the crystal ladder's ripple, and a direct branch
+there would be an equaliser for the audio you hear - a different benefit from the tens of dB of image
+rejection the claim is about, and one that has never been measured on this hardware either way.
+
+**What the second branch does buy is convergence.** Trained only 16k samples it averages +4.4 dB, and
+the largest such row is the shaped front end under a single tone at +20.3 dB - where it converges to
+about level with the conjugate branch by 64k samples (-0.3 dB). Extra degrees of freedom find the joint
+solution faster and do not move the endpoint.
+
+Self-test check 7 pins both halves of that: on a flat mismatch the two-branch arm must stay within 3 dB
+of the conjugate-only arm (measured 0.4 dB) and the direct-only control must stay within 1 dB of the
+uncorrected figure (measured 0.1 dB). The second is the important one - if a shaping FIR ever starts
+moving that metric on its own, every supervised figure in the `--lms` table has to be re-read against
+the confound.
+
+Cost, doubling the earlier arithmetic: 2x8 complex taps at 48 kHz is about 4.6 Mops/s, roughly 2.8 % of
+the F407 running and 5.5 % while adapting, 256 bytes of state, and it would replace the two-parameter
+Moseley form at `audio_driver.c:2314`. Word width is not on the list of constraints: the flawless row
+converges to -163.6 dB in float32, so 24x32-bit fixed point is ample and buys nothing.
+
+The conclusion for this radio is therefore not "WL-LMS instead of the auto-correction". The load-bearing
+part is *memory on the conjugate branch*, which is what `--lms` already prices, and the blocker is the
+error signal, not the filter: those figures are supervised, and blind the ceiling is the -35.6 dB the
+estimator section measures. Whether memory would pay on this hardware at all is still the odd-half
+question the last two sections leave open, and the tone sweep is what closes it.
 
 ## The same curve from band noise, `make iqi-noise`
 

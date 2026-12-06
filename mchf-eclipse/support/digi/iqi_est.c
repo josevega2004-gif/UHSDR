@@ -339,24 +339,58 @@ static double es_run(const iqi_case* c, const es_sig* sg, int mode, const double
  */
 #define LMS_K 8
 
-typedef struct { float wr[LMS_K], wi[LMS_K]; } lms_t;
+/* The full widely-linear filter, both branches:
+ *
+ *     y'[n] = sum_k a_k y[n-k]  +  sum_k b_k conj(y[n-k])
+ *
+ * which is the form a two-branch WL-LMS adaptive equaliser implements. The branch argument selects
+ * which half is allowed to move, and the three settings are the experiment:
+ *
+ *   LMS_CONJ   b adapts, a frozen at delta. This is the radio's own corrector with memory - the form
+ *              iqi.c prices and the table above reports - and it is what the published figures were
+ *              measured with, so it has to reproduce them bit for bit.
+ *   LMS_DIR    a adapts, b frozen at zero. The control. A direct-branch FIR cannot cancel an image,
+ *              but it can shape the wanted path, and the supervised reference is band-limited, so
+ *              this arm measures how much of any "gain" is plain output filtering.
+ *   LMS_BOTH   the widely-linear filter. If the direct branch earns its 8 taps anywhere, here.
+ *
+ * a is initialised to delta so all three start from "pass the input through unchanged".
+ */
+#define LMS_CONJ 1
+#define LMS_DIR  2
+#define LMS_BOTH 3
+
+typedef struct { float ar[LMS_K], ai[LMS_K]; float wr[LMS_K], wi[LMS_K]; } lms_t;
 
 static void lms_stream(const float* i32, const float* q32, const float* dr, const float* dq,
-                       float* io, float* qo, int n, int train_n, float mu, lms_t* L)
+                       float* io, float* qo, int n, int train_n, float mu, lms_t* L, int branch)
 {
     float hi[LMS_K], hq[LMS_K];
     memset(L, 0, sizeof(*L));
+    L->ar[0] = 1.0f;                                   /* delta on the direct branch */
     memset(hi, 0, sizeof(hi)); memset(hq, 0, sizeof(hq));
     for (int s = 0; s < n; s++)
     {
         for (int k = LMS_K - 1; k > 0; k--) { hi[k] = hi[k - 1]; hq[k] = hq[k - 1]; }
         hi[0] = i32[s]; hq[0] = q32[s];
 
-        float oi = i32[s], oq = q32[s], p = 0.0f;
+        float oi = 0.0f, oq = 0.0f, p = 0.0f;
         for (int k = 0; k < LMS_K; k++)
         {
-            oi += L->wr[k] * hi[k] + L->wi[k] * hq[k];       /* w_k * conj(y[n-k]) */
-            oq += L->wi[k] * hi[k] - L->wr[k] * hq[k];
+            if (branch & LMS_DIR)
+            {                                           /* a_k * y[n-k] */
+                oi += L->ar[k] * hi[k] - L->ai[k] * hq[k];
+                oq += L->ar[k] * hq[k] + L->ai[k] * hi[k];
+            }
+            else
+            {
+                if (k == 0) { oi += hi[k]; oq += hq[k]; }   /* a frozen at delta */
+            }
+            if (branch & LMS_CONJ)
+            {                                           /* b_k * conj(y[n-k]) */
+                oi += L->wr[k] * hi[k] + L->wi[k] * hq[k];
+                oq += L->wi[k] * hi[k] - L->wr[k] * hq[k];
+            }
             p  += hi[k] * hi[k] + hq[k] * hq[k];
         }
         io[s] = oi; qo[s] = oq;
@@ -367,11 +401,37 @@ static void lms_stream(const float* i32, const float* q32, const float* dr, cons
             const float step = mu / (p + 1e-6f);
             for (int k = 0; k < LMS_K; k++)
             {
-                L->wr[k] += step * (hi[k] * er - hq[k] * eq);
-                L->wi[k] += step * (hi[k] * eq + hq[k] * er);
+                /* dJ/da_k* = -e x_k* and dJ/db_k* = -e x_k, so the direct branch correlates with the
+                 * conjugate of the regressor and the widely-linear branch with the regressor itself -
+                 * which is the whole reason the two branches stay orthogonal on a proper source. */
+                if (branch & LMS_DIR)
+                {
+                    L->ar[k] += step * (hi[k] * er + hq[k] * eq);
+                    L->ai[k] += step * (hi[k] * eq - hq[k] * er);
+                }
+                if (branch & LMS_CONJ)
+                {
+                    L->wr[k] += step * (hi[k] * er - hq[k] * eq);
+                    L->wi[k] += step * (hi[k] * eq + hq[k] * er);
+                }
             }
         }
     }
+}
+
+/* |A(f)| and |B(f)| of a converged filter, in dB, so "the direct branch did nothing" can be shown
+ * rather than asserted: A(+1.5k) against A(-1.5k) is the shaping a supervised reference will pay for
+ * without cancelling a single dB of image. */
+static double lms_resp(const float* rr, const float* ii, int n, double f)
+{
+    double re = 0.0, im = 0.0;
+    for (int k = 0; k < n; k++)
+    {
+        const double a = -2.0 * M_PI * f * k / ES_FS, c = cos(a), sn = sin(a);
+        re += rr[k] * c - ii[k] * sn;
+        im += rr[k] * sn + ii[k] * c;
+    }
+    return 10.0 * log10(re * re + im * im + 1e-300);
 }
 
 /* signals for the adaptive run. snr_db 120 means "add no noise", so the only thing sitting on the
@@ -384,7 +444,8 @@ static const es_sig lms_sigs[] = {
     { "band noise only (a pause)",       2,  100.0, 4000.0, 120.0,  300.0, 2700.0, 0.020 },
 };
 
-static double es_run_lms(const iqi_case* c, const es_sig* sg, int seed, int train_n, float mu)
+static double es_run_lms_b(const iqi_case* c, const es_sig* sg, int seed, int train_n, float mu,
+                           int branch, lms_t* out)
 {
     float* i32 = malloc(sizeof(float) * ES_N);
     float* q32 = malloc(sizeof(float) * ES_N);
@@ -394,10 +455,16 @@ static double es_run_lms(const iqi_case* c, const es_sig* sg, int seed, int trai
     float* oq  = malloc(sizeof(float) * ES_N);
     lms_t L;
     es_build(c, sg, i32, q32, dr, dq, seed);
-    lms_stream(i32, q32, dr, dq, oi, oq, ES_N, train_n, mu, &L);
+    lms_stream(i32, q32, dr, dq, oi, oq, ES_N, train_n, mu, &L, branch);
     const double r = es_ratio_w(oi, oq, sg, 2 * ES_N / 3, 1);
+    if (out) *out = L;
     free(i32); free(q32); free(dr); free(dq); free(oi); free(oq);
     return r;
+}
+
+static double es_run_lms(const iqi_case* c, const es_sig* sg, int seed, int train_n, float mu)
+{
+    return es_run_lms_b(c, sg, seed, train_n, mu, LMS_CONJ, NULL);
 }
 
 /* iqi_fit can only identify taps it has distinct tones for, and a 2.5 Hz measurement band around a
@@ -521,6 +588,109 @@ static int es_lms_report(void)
            "  capacity computed by a fit that already knows the answer, and the LMS columns are what\n"
            "  adapting actually reaches in the time available. An LS column shown as `-` is a case where\n"
            "  eight taps are not identifiable from that band, not a case where eight taps are bad.\n");
+    return 0;
+}
+
+/* ------------------------------------------------- what the second (direct) branch is worth -----
+ * The claim being tested is the one every widely-linear equaliser paper makes: a conjugate-branch
+ * filter cancels the image, and adding a direct-branch filter on x[n] makes the correction complete,
+ * so the two together reach further than the conjugate branch alone. The algebra says the direct
+ * branch is not what buys image rejection - with the direct branch held at 1 the conjugate branch
+ * can already null b'(f) per bin - and that a free direct branch on a *supervised*, band-limited reference can raise the
+ * measured rejection by shaping the wanted path instead of cancelling anything. So this runs all
+ * three arms on the same streams: conj only, direct only (the control), and both.
+ */
+static int es_wl_report(void)
+{
+    static const int trains[] = { 16384, ES_N };
+    static const float mu = 0.05f;
+    double sum_both = 0.0, sum_dir = 0.0, sum_short = 0.0;
+    int rows = 0;
+    double worst = 0.0, worst_short = 0.0;
+    char worst_at[96] = "-", worst_short_at[96] = "-";
+
+    printf("\niqi-wl: the same 8-tap NLMS, three arms - y' = a (*) y + b (*) conj(y), trained against the\n");
+    printf("        image-free stream. conj = b adapts (the radio's form with memory); direct = a adapts\n");
+    printf("        (the control: shaping, no cancellation); both = the widely-linear filter.\n");
+    for (size_t ci = 0; ci < sizeof(es_cases) / sizeof(es_cases[0]); ci++)
+    {
+        const iqi_case* c = &es_cases[ci];
+        printf("\n  front end: %s - %s\n", c->name, c->what);
+        for (size_t si = 0; si < sizeof(lms_sigs) / sizeof(lms_sigs[0]); si++)
+        {
+            const es_sig* sg = &lms_sigs[si];
+            const double fp = 0.5 * (sg->rlo + sg->rhi);
+            lms_t Lb, Ld;
+            const double base = es_ratio_unimpaired(c, sg, (int)si);
+            const double r_c[2] = { es_run_lms(c, sg, (int)si, trains[0], mu),
+                                    es_run_lms(c, sg, (int)si, trains[1], mu) };
+            const double r_d[2] = { es_run_lms_b(c, sg, (int)si, trains[0], mu, LMS_DIR, &Ld),
+                                    es_run_lms_b(c, sg, (int)si, trains[1], mu, LMS_DIR, &Ld) };
+            const double r_b[2] = { es_run_lms_b(c, sg, (int)si, trains[0], mu, LMS_BOTH, &Lb),
+                                    es_run_lms_b(c, sg, (int)si, trains[1], mu, LMS_BOTH, &Lb) };
+            printf("    %-32s none %6.1f | conj %6.1f %6.1f | direct %6.1f %6.1f | both %6.1f %6.1f dB\n",
+                   sg->name, base, r_c[0], r_c[1], r_d[0], r_d[1], r_b[0], r_b[1]);
+            printf("      %*sboth: a(+%.1fk) %+5.1f dB  a(-%.1fk) %+5.1f dB  b(+%.1fk) %+6.1f dB"
+                   "   direct-only: a(+%.1fk) %+5.1f  a(-%.1fk) %+5.1f\n",
+                   34, "", fp / 1000.0, lms_resp(Lb.ar, Lb.ai, LMS_K, fp), fp / 1000.0,
+                   lms_resp(Lb.ar, Lb.ai, LMS_K, -fp), fp / 1000.0,
+                   lms_resp(Lb.wr, Lb.wi, LMS_K, fp), fp / 1000.0,
+                   lms_resp(Ld.ar, Ld.ai, LMS_K, fp), fp / 1000.0,
+                   lms_resp(Ld.ar, Ld.ai, LMS_K, -fp));
+            /* the long-trained column is the one to read: the short one is still converging */
+            const double gain_both = r_c[1] - r_b[1];      /* + means both is better (more negative) */
+            const double gain_short = r_c[0] - r_b[0];     /* the same comparison while still adapting */
+            const double gain_dir = base - r_d[1];         /* + means shaping alone moved the metric */
+            /* A pause with nothing in the receive band has no image to reject, and the metric says so
+             * by reading about 0 dB; averaging those rows in would dilute the figure below towards
+             * zero for a reason that has nothing to do with either branch. */
+            const int live = base < -10.0;
+            if (live)
+            {
+                sum_both += gain_both; sum_dir += gain_dir; sum_short += gain_short; rows++;
+                if (fabs(gain_both) > fabs(worst))
+                {
+                    worst = gain_both;
+                    snprintf(worst_at, sizeof(worst_at), "%s / %s", c->name, sg->name);
+                }
+                if (gain_short > worst_short)
+                {
+                    worst_short = gain_short;
+                    snprintf(worst_short_at, sizeof(worst_short_at), "%s / %s", c->name, sg->name);
+                }
+            }
+            printf("      %*sdirect branch buys %+.1f dB once trained (%+.1f dB while still adapting);"
+                   " direct-only moves the metric %+.1f dB%s\n", 34, "", gain_both, gain_short,
+                   gain_dir, live ? "" : "   (degenerate row: nothing in the receive band to reject)");
+        }
+    }
+    printf("\n  over the %d rows that hold something to reject, the second branch buys %+.1f dB on"
+           " average\n  (the row it buys most on, %s, is %+.1f dB),\n",
+           rows, sum_both / rows, worst_at, worst);
+    printf("  and the direct-only control, which cannot cancel an image at all, moves the same metric"
+           " %+.1f dB.\n", sum_dir / rows);
+    printf("  Trained only 16k samples it averages %+.1f dB, and the largest such row is %s at %+.1f dB:\n"
+           "  there the second branch is further ahead while still adapting and about level once"
+           " converged,\n  so it buys convergence, not final rejection.\n",
+           sum_short / rows, worst_short_at, worst_short);
+    printf("\n  Two things come out of this, and the second one is a limit of the model rather than of"
+           " the filter.\n");
+    printf("  The second branch buys about nothing for image rejection, which is what the algebra says:"
+           "\n  with W(f) = 1 the conjugate branch can already put b'(f) = b(f) + G(f)a*(-f) to zero per"
+           " bin, so\n  a free direct branch adds no degree of freedom that the cancellation needs. The"
+           " +3.9 dB row\n  is the shaped front end, where the wanted and image terms overlap enough that"
+           " the two branches\n  share the job; the rows that go backwards (-0.3 to -0.8 dB) are gradient"
+           " noise from twice\n  the parameter count on a leak that was never the direct branch's to"
+           " remove.\n");
+    printf("  The control moved %+.1f dB, so the confound this arm was built to catch - a supervised,"
+           "\n  band-limited reference paying an FIR to shape the wanted path instead of cancelling"
+           " anything -\n  did not happen here. But it did not happen partly because this model's wanted"
+           " path is flat: a\n  is initialised to delta, the reference is that same path, and there is"
+           " nothing to equalise, so\n  the branch has no job. On a real radio the wanted path carries"
+           " the crystal ladder's ripple,\n  and a direct branch there would be an equaliser for the"
+           " audio you hear, which is a different\n  benefit from the tens of dB of image rejection the"
+           " claim was about. Measure the wanted\n  response before expecting the second branch to pay"
+           " for itself.\n", sum_dir / rows);
     return 0;
 }
 
@@ -700,6 +870,7 @@ int iqi_est_cmd(int argc, char** argv)
     const char* only = (argc > 1) ? argv[1] : NULL;
     if (only && !strcmp(only, "--self-test")) return iqi_est_selftest();
     if (only && !strcmp(only, "--lms")) return es_lms_report();
+    if (only && !strcmp(only, "--wl")) return es_wl_report();
     if (only && !strcmp(only, "--noise")) return es_noise_report((argc > 2) ? atoi(argv[2]) : 256);
     if (only && !strcmp(only, "--dilute")) return es_dilute_report();
 
@@ -817,14 +988,35 @@ int iqi_est_selftest(void)
     if (!(lms_harm < -100.0))
         printf("FAIL  iqi-est: 8-tap NLMS left %.1f dB of leak on a flawless chain\n", lms_harm), fails++;
 
+    /* 7. the widely-linear claim, tested rather than asserted. On a flat mismatch the direct branch
+     *    must buy nothing the conjugate branch could not already do, and it must not be able to move
+     *    the metric by itself: if either stops holding, the --wl conclusion has to be re-read, and so
+     *    does every figure in the --lms table, because that table's reference is supervised. */
+    const double wl_c = es_run_lms(flat, &lms_sigs[0], 0, ES_N, 0.05f);
+    const double wl_b = es_run_lms_b(flat, &lms_sigs[0], 0, ES_N, 0.05f, LMS_BOTH, NULL);
+    const double wl_d = es_run_lms_b(flat, &lms_sigs[0], 0, ES_N, 0.05f, LMS_DIR, NULL);
+    const double wl_0 = es_ratio_unimpaired(flat, &lms_sigs[0], 0);
+    if (!(fabs(wl_c - wl_b) < 3.0))
+        printf("FAIL  iqi-est: the direct branch moved the flat row by %.1f dB (%.1f -> %.1f); the"
+               " two-branch\n      filter is doing something this model should not ask of it\n",
+               wl_b - wl_c, wl_c, wl_b), fails++;
+    if (!(fabs(wl_d - wl_0) < 1.0))
+        printf("FAIL  iqi-est: the direct-only control moved the metric %.1f dB on its own (%.1f ->"
+               " %.1f):\n      a shaping FIR now beats the cancellation, so the supervised --lms figures"
+               " need reading\n      against that confound again\n",
+               wl_0 - wl_d, wl_0, wl_d), fails++;
+
     if (!fails)
     {
-        printf("iqi-est: 6 self-checks pass - the corrector's form is complete, a flawless chain is\n");
+        printf("iqi-est: 7 self-checks pass - the corrector's form is complete, a flawless chain is\n");
         printf("      not made worse by a signal present, gating the moments on a quiet band is worth a\n");
         printf("      lot, on a flat mismatch the estimator does reach near the least-squares tap, and\n");
         printf("      eight trained taps reach %.0f dB against a %.0f dB front end while leaving an\n",
                lms_ok, es_ratio_unimpaired(flat, &lms_sigs[0], 0));
-        printf("      already-clean one at %.0f dB.\n", lms_harm);
+        printf("      already-clean one at %.0f dB, and a direct branch changes neither by more than\n",
+               lms_harm);
+        printf("      %.1f dB on its own or %.1f dB alongside the conjugate branch.\n",
+               fabs(wl_d - wl_0), fabs(wl_b - wl_c));
     }
     return fails ? 1 : 0;
 }
