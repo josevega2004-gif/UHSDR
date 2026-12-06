@@ -309,6 +309,28 @@ def apply_taps(y, a, basis="symmetric"):
     return out
 
 
+def phase_scatter_deg(ba, bb, m):
+    """rms difference, in degrees, between the same leak measured on two halves of a capture.
+
+    The hardware does not move in five minutes and the noise does, so this is the estimator's own
+    uncertainty about arg(ab). It is what the "scalar leaves" ceiling turns on: that column is the
+    part of b(f) whose direction moves across the band, so a movement no larger than this figure is
+    the arithmetic talking. arg(ab) is far noisier than |ab|, because a bin pair whose product points
+    near the origin turns on a few LSB of it.
+    """
+    return float(np.sqrt(np.mean(np.degrees(np.angle(ba[m] * np.conj(bb[m]))) ** 2)))
+
+
+def phase_floor_lin(med_abs_b, psd):
+    """The residual a *perfectly flat* leak still cannot get under, given that phase scatter.
+
+    Two samples of the same number, differing in direction by rms `psd`, subtract to
+    |b| sin(psd / sqrt 2) - so this is the depth below which "scalar leaves" on this capture is
+    nothing but the estimator, and the reason a ceiling printed inside it is not a measurement.
+    """
+    return float(med_abs_b) * float(np.sin(np.radians(psd) / np.sqrt(2.0)))
+
+
 def curve_report(fs, y, label=""):
     """What one flat scalar can take off this leak, and what it must leave.
 
@@ -350,8 +372,7 @@ def curve_report(fs, y, label=""):
     # is the part of b(f) whose direction moves across the band, so it is only real to the extent
     # that this figure is smaller than that movement. arg(ab) is far noisier than |ab| - a bin pair
     # whose product points near the origin turns on a few LSB of it.
-    dphi = np.degrees(np.angle(ba[m_all] * np.conj(bb[m_all])))
-    psd = float(np.sqrt(np.mean(dphi ** 2)))
+    psd = phase_scatter_deg(ba, bb, m_all)
     print("%s%.0f s, %.0f%% of bins clean. The estimator's own per-bin scatter, first half of this"
           % (label, len(y) / fs, 100.0 * clean.mean()))
     print("   capture against the second, is %.1f dB in magnitude and %.1f deg in phase - a residual"
@@ -368,7 +389,7 @@ def curve_report(fs, y, label=""):
         # What the estimator's own phase scatter forces the "scalar leaves" figure to, if the leak
         # were perfectly flat: two samples of the same thing 18 deg apart subtract to 0.31 of their
         # size, so sin(spread/sqrt 2) is the residual a flat leak cannot get below on this capture.
-        pl = np.median(np.abs(b[m])) * np.sin(np.radians(psd) / np.sqrt(2.0))
+        pl = phase_floor_lin(np.median(np.abs(b[m])), psd)
         print("   %5d-%5d     %7.1f dB     %7.1f dB        %7.1f dB      %4d"
               % (lo, hi, 20 * np.log10(tot + 1e-30), 20 * np.log10(left + 1e-30),
                  20 * np.log10(pl + 1e-30), m.sum()))
@@ -482,14 +503,67 @@ def pair_report(fs, y_off, y_on, name_off="off", name_on="on"):
               " scatter" % worst)
         print("   alone explains: treat the pair as unmatched, or the conjugate convention as still open.")
 
+    # The price of the correction being one number rather than one per band. Both columns are computed
+    # from the same measured even part, and a per-band set of constants is still an even function of f,
+    # so unlike a tap count this comparison is not spoiled by the statistic's blindness to the odd half.
+    print("   band Hz      one G leaves   a per-band constant leaves   the difference")
+    tg = tb = 0.0
+    ng = 0
+    seen_lo = seen_hi = None
+    worst_band, worst_band_at = 0.0, ""
+    for lo, hi in ((300, 1000), (1000, 2000), (2000, 4000), (4000, 8000)):
+        k = (fb >= lo) & (fb < hi) & m
+        if k.sum() < 3:
+            continue
+        after_g = np.median(np.abs(bo[k] + G))
+        after_b = np.median(np.abs(bo[k] - np.median(bo[k])))
+        d = 20 * np.log10(after_g / (after_b + 1e-30) + 1e-30)
+        if d > worst_band:
+            worst_band, worst_band_at = d, "%d-%d" % (lo // 1000, hi // 1000)
+        print("   %5d-%5d      %7.1f            %7.1f              %+5.1f dB"
+              % (lo, hi, 20 * np.log10(after_g + 1e-30), 20 * np.log10(after_b + 1e-30), d))
+        seen_lo = lo if seen_lo is None else min(seen_lo, lo)
+        seen_hi = hi if seen_hi is None else max(seen_hi, hi)
+        tg += np.sum(np.abs(bo[k] + G) ** 2)
+        tb += np.sum(np.abs(bo[k] - np.median(bo[k])) ** 2)
+        ng += k.sum()
+    if ng < 3:
+        return
+    cost = 20 * np.log10(np.sqrt(tg / ng) / np.sqrt(tb / ng))
+    print("   over %d-%d Hz (%d bins), one constant leaves %.1f dB and one per band leaves %.1f dB:"
+          % (seen_lo, seen_hi, ng, 20 * np.log10(np.sqrt(tg / ng) + 1e-30),
+             20 * np.log10(np.sqrt(tb / ng) + 1e-30)))
+    print("   %s." % ("the single number costs %.1f dB of the band-average" % cost if cost > 0
+                      else "the single number is %.1f dB better than one per band, so splitting the"
+                           " passband buys only scatter" % -cost))
+    if cost >= 2.0:
+        print("   Worst band: %s kHz at +%.1f dB. Both columns are the *visible* half of the leak, and"
+              % (worst_band_at, worst_band))
+        print("   that is as far as this goes: one constant per band is an even function of f, and an even")
+        print("   filter leaves the antisymmetric half of b(f) exactly as it found it. So the figure above")
+        print("   is what a per-band trim would take off the part of the leak a capture can see, not the")
+        print("   image rejection it would deliver. self_test section four prices that gap on the model:")
+        print("   on a flat leak the visible win is 10.7 dB *smaller* than the true one, and on a")
+        print("   one-sample mirror delay it is 4.1 dB larger, so the sign of the error is the very thing")
+        print("   band noise cannot tell. It is still worth measuring - the manual trims in iq_adjust[]")
+        print("   already are per-band, and a third capture through this build would show whether the")
+        print("   visible half is where the loss actually is.")
+    elif cost <= 0.5:
+        print("   Nothing to win by splitting the passband: the leak is flat enough across it that four")
+        print("   constants buy only the estimator's own scatter back. This is a spent constant:")
+        print("   the leak is flat across the passband, and it is the 40 m case.")
+    else:
+        print("   A few tenths of a dB, which is the estimator rather than the radio: no band-splitting")
+        print("   prize here, and none to rule out either.")
+
 
 
 
 def self_test():
     """Measure mismatches we chose, through the code that measures the recording.
 
-    Three things are graded here, all against the model rather than against another estimator, so
-    that a mistake in the measuring code shows up as a failure instead of as a plausible number.
+    Four things are graded here, all against the model rather than against another estimator, so that a
+    mistake in the measuring code shows up as a failure instead of as a plausible number.
 
     1. Magnitude and phase of the leak, per bin. A scale, sign or pairing error of the kind that
        produced three contradictory tables earlier moves these by tens of dB or by 180 degrees.
@@ -689,6 +763,64 @@ def self_test():
                       % (20 * np.log10(left[i12] + 1e-30), 20 * np.log10(abs(btrue[i12]) + 1e-30)))
                 print("      no longer different, so section three no longer tests what it says it does")
                 fails += 1
+
+    print("\n  four. the ceiling column against its own floor: what a flat leak cannot get under, and")
+    print("  what a sloped one is therefore obliged to show above it.")
+    for name, taps, delay in cases:
+        y, _, _ = streams[name]
+        e, em, z, _ = spectra(y)
+        fb, b, cl = leak_bins(fs, e, em, z)
+        c = len(y) // 2
+        ea, ema, za, _ = spectra(y[:c])
+        eb, emb, zb, _ = spectra(y[c:])
+        _, ba, _ = leak_bins(fs, ea, ema, za)
+        _, bb, _ = leak_bins(fs, eb, emb, zb)
+        m = (fb > 300) & (fb < 8000) & cl
+        psd = phase_scatter_deg(ba, bb, m)
+        left = np.sqrt(max(np.mean(np.abs(b[m]) ** 2) - abs(b[m].mean()) ** 2, 0.0))
+        fl = phase_floor_lin(np.median(np.abs(b[m])), psd)
+        ld, fd = 20 * np.log10(left + 1e-30), 20 * np.log10(fl + 1e-30)
+        # and what the visible half is worth against the true one. The best even correction is a
+        # constant equal to -median(M); applied to the model's own b(f) it leaves the antisymmetric
+        # half untouched, so the two gains differ, in a direction that depends on the kind of mismatch.
+        btrue = -response(taps, fb)
+        Geven = -np.median(b[m])
+        vis_gain = 20 * np.log10(np.median(np.abs(b[m])) / np.median(np.abs(b[m] + Geven)) + 1e-30)
+        true_gain = 20 * np.log10(np.median(np.abs(btrue[m]))
+                                  / np.median(np.abs(btrue[m] + Geven)) + 1e-30)
+        # the three rows whose even part is nearly constant across 300-8000 Hz (a one-sample delay has
+        # only 0.63 rad of phase to hide over that window) must land on the floor; the three-sample
+        # row's cos(2 pi f D / fs) does not, so it must sit above it.
+        flat_even = delay in (0, 1)
+        ok = ld >= fd - 2.0 and (abs(ld - fd) < 3.0 if flat_even else ld - fd > 2.0)
+        print("  %-25s leaves %6.1f dB   floor %6.1f dB   %+.1f dB   scatter %4.1f deg   %s"
+              % (name, ld, fd, ld - fd, psd, "ok" if ok else "FAIL"))
+        if not ok:
+            print("FAIL  %s: leaves %.1f dB against a floor of %.1f dB. Either the floor formula no"
+                  " longer" % (name, ld, fd))
+            print("      tracks what the estimator does to a flat leak, or the mean-subtraction behind"
+                  " 'scalar")
+            print("      leaves' has moved. Every ceiling this file prints is one of the two.")
+            fails += 1
+        print("      the same constant, applied to the leak as made: %.1f dB off the visible half,"
+              % vis_gain)
+        print("      %.1f dB off the true image - the visible figure is %s by %.1f dB %s"
+              % (true_gain, "understating" if true_gain > vis_gain else "overstating",
+                 abs(true_gain - vis_gain),
+                 "as it must for a flat leak" if delay == 0 else "as it can for a delay leak"))
+        if delay == 0 and true_gain - vis_gain < 5.0:
+            print("FAIL  on a flat leak the visible gain came out %.1f dB against a true %.1f dB. It is"
+                  " only ever" % (vis_gain, true_gain))
+            print("      supposed to be the pessimistic one, which is what makes the ceiling column"
+                  " usable")
+            fails += 1
+        if delay == 1 and vis_gain - true_gain < 2.0:
+            print("FAIL  on the one-sample delay the visible gain (%.1f dB) no longer overstates the"
+                  " true one (%.1f dB)" % (vis_gain, true_gain))
+            print("      by the 2 dB the model predicts: the antisymmetric half has stopped behaving like"
+                  " delay,")
+            print("      so every claim in this file about what a correction delivers needs re-reading")
+            fails += 1
 
     if not fails:
         print("iqwav: self-test passes. The observable half of the leak is measured to a couple of dB")

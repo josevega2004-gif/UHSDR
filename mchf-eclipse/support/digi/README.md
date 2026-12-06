@@ -3768,7 +3768,8 @@ realisations eight minutes apart.
 use and 67 degrees off in phase - which is why the delivered figure is 2 to 4 dB rather than more.
 The Moseley form is not the wrong branch; its converged value is not the best constant on this band.
 
-**And it is nevertheless within half a decibel of the ceiling for any constant at all**, which is
+**And it is nevertheless within half a decibel of the ceiling for any constant at all, on the visible
+half of the leak** (see "The scalar ceiling survives as a statement about the visible half" below), which is
 what makes the overshoot worth writing down rather than fixing. The same pair, measured for what a
 scalar can and cannot reach (`make iqwav-curve FILE=...`), over 300-8000 Hz. `--cycles` on the
 corrected file gives the whole-band coherent figure over eight independent 38 s segments as
@@ -3915,16 +3916,29 @@ the fitted band validates against the other half of the capture and still damage
 
 What survives the discovery, and what does not:
 
-* The scalar ceiling survives, and it is the number the last section turned on. Coherence is a property
-  of the even part; a constant only reaches the even part; and the constant that is optimal against the
-  measured curve *is* optimal against the leak's own even part. So `-25.1 dB left` is a bound on flat
-  correction whether or not the real `b(f)` has a hidden half, and it errs the useful way. On the
-  synthetic cases the residual one constant leaves comes out -38.7 dB from the curve for a flat leak
-  whose true residual is far below the estimator's floor, and the same -38.7 dB for a one-sample delay
-  whose true residual is -45.9 dB. The curve never flatters the scalar in either case. What it does
-  hide is the size of the win: a constant fitted to a delay leak reports 9.6 dB of curve and moves the
-  real image at 12 kHz from -30.6 dB to -27.9 dB. So the ceiling is sound, and what it says is that a
-  constant has somewhere near -25 dB to get to on 40 m and the radio is already standing on it.
+* The scalar ceiling survives as a statement about the *visible* half, and only that. Coherence is a
+  property of the even part, a constant only reaches the even part, and the constant that is optimal
+  against the measured curve is optimal against the leak's own even part - so `-25.1 dB left` is a
+  bound on what a flat correction can do to the part of the leak a capture can see. It is not a bound
+  on the image rejection delivered, because an even correction leaves the antisymmetric half exactly as
+  it found it. `make iqwav-check` section four now measures that gap on the model, as dB of image taken
+  off by the best even constant:
+
+  | leak as made | off the visible half | off the true image | the visible figure is |
+  |---|---|---|---|
+  | flat, phase only | 10.0 dB | 20.6 dB | 10.7 dB pessimistic |
+  | flat, gain and phase | 6.0 dB | 15.9 dB | 9.9 dB pessimistic |
+  | mirror delay, 1 sample | 7.7 dB | 3.6 dB | 4.1 dB **optimistic** |
+  | mirror delay, 3 samples | -1.3 dB | 1.9 dB | 3.2 dB pessimistic |
+
+  The sign of the error is therefore the thing band noise cannot tell you, and an earlier version of
+  this bullet was wrong: "it errs the useful way" is true of the flat rows only, and on a one-sample
+  delay the ceiling column flatters the correction by 4 dB. What survives unconditionally is the
+  comparison *inside* one capture - the corrector's own ceiling against the best constant's ceiling,
+  measured the same way on the same half of the same leak - which is what the 40 m pair actually rests
+  on, and why "the shipped correction sits on its own capture's visible ceiling" is the sentence that
+  should be quoted rather than "-25 dB is the limit of this radio".
+
 * Tap counts do not survive. `iqi.c` gives ceilings of -98 and -126 dB for four and eight taps on a
   *modelled* sloped leak; whether this radio's leak is that kind of slope, or a delay imitating one, or
   flat, is open, and no length of band-noise capture closes it: the table above is what confidence
@@ -4000,7 +4014,7 @@ anyway: `--curve` leaves -23.7 dB (off) against -22.7 dB (on), a 1 dB difference
 spreads that same column by 2.43 dB inside the off file and 2.11 dB inside the on file, against 0.30
 and 0.27 dB on 40 m. The phase scatter behind it is 25.1° and 15.4° here against 3.6° and 5.6° there,
 and a ceiling made of direction cannot be tighter than that. So the 40 m conclusion - the shipped
-correction sits on its own capture's ceiling - does not carry over as a *measurement* to 10 m, where
+correction sits on its own capture's visible ceiling - does not carry over as a *measurement* to 10 m, where
 this method cannot resolve a ceiling to better than about ±1.2 dB. What does carry over, and by an
 order of magnitude more than the noise in it, is the trade.
 
