@@ -3941,8 +3941,10 @@ Three things follow, in the order they are worth doing.
 1. **The CW tone sweep**, which the section that opened this question proposed and nothing has
    displaced: one fixed tuned frequency, tone offset stepped 300 Hz to 4.5 kHz, opposite-sideband
    product read against offset. That measures `b(f)` outright - the wanted signal fixes `arg(a)` per
-   bin, which is the one datum band noise cannot supply - and it is what says whether the -24 dB on 40 m
-   and 10 m is flat, is a slope, or is a delay pretending to be one.
+   bin, which is the one datum band noise cannot supply - and the 10 m pair below has now made it the
+   expensive question rather than the academic one: on that band the leak is demonstrably not flat, a
+   scalar demonstrably trades one part of the passband for another, and only the sweep says how much a
+   tap would take back.
 2. **A pair on each trimmed band**, with the manual trims as the third state: the raw and post-
    correction taps no longer need two images, so `off / auto / manual` is three captures through one
    build. It also finally tests `iq_adjust[]`'s assumption that the mismatch tracks the *tuned*
@@ -3952,3 +3954,56 @@ Three things follow, in the order they are worth doing.
    note of whether the front-end attenuator followed them, so the dilution bound from `make iqi-dilute`
    is stated as unquantified rather than applied. One line in a filename, or the attenuator readout in
    the same screenshot, converts that caveat into a number.
+
+## The second band is not like the first
+
+The 10 m pair, same image, same boot, same filter path and width, 300 s each at 18:44 and 18:49,
+levels -74 and -73 dBFS so the two halves are comparable. `make iqwav-pair OFF=off_10.wav ON=on_10.wav`:
+
+```
+applied G       = 0.02413 at -34 deg (-32.3 dB)
+coherent leak   = 0.02810 at +110 deg (-31.0 dB)  -> 86 % of the amplitude a flat scalar can use,
+                                                             +36 deg off in phase
+residual after subtracting G, as one constant: -39.4 dB, i.e. 8 dB below the leak
+band Hz        leak off   leak on (meas)   leak on (pred = off + G)
+ 1000- 2000       -17.3        -20.3              -19.6
+ 2000- 4000       -24.1        -29.5              -26.9
+ 4000- 8000       -32.3        -28.6              -30.2
+```
+
+Three things come out of it, and only the first was predictable.
+
+**The corrector is still one flat complex number.** Its residual after subtracting its own median is 8
+dB below the leak it acts on - 14 dB on 40 m - and the predicted `b_off + G` again lands within 2.6 dB
+of what the second file measures on all three bands. Whatever the loop converges to, the arithmetic the
+firmware applies to it is a constant across the passband, on a second band, and the conjugate
+convention in this file still matches it.
+
+**What it converges to is band-dependent in kind, not in amount.** On 40 m the loop over-shoots: 138 %
+of the useful amplitude, 67° off. On 10 m it under-shoots: 86 %, 36° off. There is no fixed aiming
+error in the estimator to compensate for, and no reason to expect the 15 m or 20 m anchors to behave
+like either.
+
+**And on this band the correction is a redistribution, not a reduction.** It buys 3.0 and 5.4 dB on
+the two lower bands and gives 3.7 dB back on 4-8 kHz; the band-average rms of the leak moves from
+-22.9 dB to -22.7 dB, which is nothing. The reason is visible in the curve itself, and it is the
+opposite of 40 m: |b| per 250 Hz window runs -13.9 dB at 1.4 kHz, -19 to -23 through 1.6 to 2.9 kHz,
+-26 to -30 from 3.1 to 4.4 kHz and -27 to -43 beyond that, and arg(b) swings about 176° across 1-8
+kHz. The 40 m curve spans 13 dB over the same window; this one spans 28, of which 26 dB is above the
+estimator's own scatter line. A constant fitted across a curve like that is dominated by
+the bins carrying the most power - here the 1-2 kHz end, where the front end is only about 14 dB down
+- and it pays for that improvement out of the 4.4 to 8 kHz end, which was already 30 dB down. That is
+what a scalar does when the leak is sloped, and it is the behaviour the 40 m pair could not show.
+
+The ceiling statistic, on this band, is not usable, and the tool says so rather than printing a number
+anyway: `--curve` leaves -23.7 dB (off) against -22.7 dB (on), a 1 dB difference, while `--segments`
+spreads that same column by 2.43 dB inside the off file and 2.11 dB inside the on file, against 0.30
+and 0.27 dB on 40 m. The phase scatter behind it is 25.1° and 15.4° here against 3.6° and 5.6° there,
+and a ceiling made of direction cannot be tighter than that. So the 40 m conclusion - the shipped
+correction sits on its own capture's ceiling - does not carry over as a *measurement* to 10 m, where
+this method cannot resolve a ceiling to better than about ±1.2 dB. What does carry over, and by an
+order of magnitude more than the noise in it, is the trade.
+
+One figure worth keeping in mind for whatever is measured next: the worst leak anywhere in this tree is
+the 10 m 1-2 kHz bin, -13.9 dB, before correction. If the tone sweep is ever priced, it should start
+there.
