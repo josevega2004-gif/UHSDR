@@ -3787,6 +3787,43 @@ correction from the best fixed complex number anyone could dial in. So the overs
 error above are not a bug to chase - they partly cancel, and there is nothing left for a constant to
 win. If more rejection is available on this band it is in taps, which is the other finding.
 
+### The ceiling belongs to the capture
+
+That last column is worth holding loosely, because it moved 3.4 dB between two 40 m runs and neither
+move was noise. `make iqwav-segments FILE=...` re-measures 300-8000 Hz ten times over one capture,
+each slice an independent noise realisation of the same hardware:
+
+```
+corrector off, 10 x 30 s   leak   -23.1 -22.9 -22.8 -23.0 -23.0 -23.0 -23.1 -23.1 -22.9 -23.0
+                           leaves -25.0 -24.9 -24.7 -25.0 -25.0 -25.0 -25.0 -25.0 -24.8 -24.9   spread 0.30 dB
+corrector on, 10 x 30 s    leaves -25.0 -25.1 -25.1 -24.9 -25.0 -24.8 -24.9 -24.9 -24.9 -24.8   spread 0.27 dB
+40 m raw, 4 Dec, 10 x 60 s  leak  -22.6 -22.6 -22.3 -22.3 -22.2 -22.4 -22.2 -22.4 -22.5 -22.4
+                           leaves -28.5 -28.4 -28.8 -28.3 -28.9 -28.9 -28.4 -28.7 -28.5 -28.5   spread 0.60 dB
+```
+
+Inside a file the ceiling is good to about half a decibel - steadier than the estimator that produced
+it. Between files on different days the *same* statistic on the *same* band differs by 3.4 dB, while
+the leak itself agrees to 0.6 dB. So the -25.1 in the table is not a property of the quadrature
+modulator: it is a property of whatever the phase-vs-offset curve happened to look like that
+afternoon, and the correct statement is "the shipped correction sat on its own capture's ceiling",
+not "this radio cannot do better than -25 at 40 m". `--pair` and `--curve` on one matched pair stay
+valid, because the two changes cancel; nothing on this page should be compared across days.
+
+`--curve` now prints the reason beside the number, as "phase noise floor": the residual a *perfectly*
+flat leak is still forced to by this estimator's own phase scatter, converted as
+`median|b| * sin(spread / sqrt 2)`. Over 300-8000 Hz on the four captures above, the floor sits 13 to
+22 dB *below* the ceiling it is under, so the slope the ceiling column is measuring is the radio's and
+not the arithmetic's. The phase errors behind those floors are 3.6 deg on the 600 s raw 40 m capture,
+5.6 deg on the 300 s corrector-off one, and 18.1 deg on the corrector-on one, where the residual held
+in the buffer is a handful of LSB on a 16 bit stream and the estimator has started to argue with
+itself.
+
+The column's other job is to catch rows that are hollow. On the 10 m raw capture the 1-2 kHz band
+reads -18.6 dB of leaves against a floor of -22.0 dB, and it is the band power that decides what that
+means: 47.5 dB there against 43.9 to 44.6 dB in the bands either side, so the -12.9 dB of "leak" is a
+station sitting inside the window rather than the quadrature. The same file's 300-8000 Hz row, -21.3
+dB against a -34.6 dB floor, stands. A ceiling printed inside its own floor is the file talking.
+
 
 ## The curve is the even part of the leak, so it cannot size an equaliser
 

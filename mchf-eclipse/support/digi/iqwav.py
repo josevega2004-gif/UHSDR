@@ -81,6 +81,7 @@ Usage
     ./iqwav.py --cycles a.wav ...   repeat the same capture, report segment scatter
     ./iqwav.py --pair off.wav on.wav     what a corrector in the signal path did
     ./iqwav.py --curve a.wav ...         what one flat scalar can and cannot reach on this leak
+    ./iqwav.py --segments a.wav ...      that ceiling again, on ten independent slices of the file
 """
 
 import sys
@@ -314,10 +315,18 @@ def curve_report(fs, y, label=""):
     Three numbers per band. |b| is the curve this file measures (the even part of the leak, see the
     header). "scalar leaves" is the residual after subtracting the best possible constant, i.e. the
     part of the curve whose direction changes with frequency, which is what the radio's I/Q auto
-    correction cannot reach no matter how well its estimator converges. The scatter line is the
-    estimator's own per-bin uncertainty, measured by comparing the first half of the capture against
-    the second: the hardware does not move in five minutes, the noise does, so their difference is
-    nothing else.
+    correction cannot reach no matter how well its estimator converges. "phase noise floor" is what
+    that column would read if the leak were perfectly flat and only the estimator were imperfect, so
+    it is the depth below which the second column stops being a statement about the radio.
+
+    Both scatter lines come from comparing the first half of the capture against the second: the
+    hardware does not move in five minutes, the noise does, so their difference is nothing else. The
+    phase one is printed alongside the magnitude one because "scalar leaves" is not a size - it is the
+    part of b(f) whose direction moves across the band, so it is only as real as the phase scatter
+    beneath it. Measured, in deg over 300-8000 Hz: 3.6 on a 600 s raw 40 m capture, 5.6 on the
+    300 s corrector-off one, 18.1 on corrector-on where the residual is a few LSB of a 16 bit stream.
+    On 10 m the 1-2 kHz row comes out -18.6 dB of leaves against a -22.0 dB floor: that band's
+    ceiling figure is this file, not the radio, and the 300-8000 row (-21.3 against -34.6) is not.
 
     Deliberately absent is a K-tap ceiling. Fitting taps to this curve over the passband and scoring
     them held out looks excellent and means nothing. Done once, on the 40 m capture with the corrector
@@ -337,25 +346,76 @@ def curve_report(fs, y, label=""):
     _, bb, _ = leak_bins(fs, eb, emb, zb)
     m_all = (fb > 300) & (fb < 8000) & clean
     noise = np.sqrt(np.mean(np.abs(ba[m_all] - bb[m_all]) ** 2) / 2.0)
+    # and its phase scatter, which is what the second column below actually turns on: "scalar leaves"
+    # is the part of b(f) whose direction moves across the band, so it is only real to the extent
+    # that this figure is smaller than that movement. arg(ab) is far noisier than |ab| - a bin pair
+    # whose product points near the origin turns on a few LSB of it.
+    dphi = np.degrees(np.angle(ba[m_all] * np.conj(bb[m_all])))
+    psd = float(np.sqrt(np.mean(dphi ** 2)))
     print("%s%.0f s, %.0f%% of bins clean. The estimator's own per-bin scatter, first half of this"
           % (label, len(y) / fs, 100.0 * clean.mean()))
-    print("   capture against the second, is %.1f dB - a residual near that figure is arithmetic, not"
-          " radio." % (20 * np.log10(noise + 1e-30)))
-    print("   band Hz        |b|        scalar leaves     bins")
+    print("   capture against the second, is %.1f dB in magnitude and %.1f deg in phase - a residual"
+          % (20 * np.log10(noise + 1e-30), psd))
+    print("   near the magnitude figure is arithmetic, not radio, and the phase figure is what the")
+    print("   second column turns on: it is a statement about direction, not about size.")
+    print("   band Hz        |b|     scalar leaves   phase noise floor    bins")
     for lo, hi in ((300, 1000), (1000, 2000), (2000, 4000), (4000, 8000), (300, 8000)):
         m = (fb >= lo) & (fb < hi) & clean
         if m.sum() < 8:
             continue
         tot = np.sqrt(np.mean(np.abs(b[m]) ** 2))
         left = np.sqrt(max(np.mean(np.abs(b[m]) ** 2) - abs(b[m].mean()) ** 2, 0.0))
-        print("   %5d-%5d     %7.1f dB     %7.1f dB      %4d"
-              % (lo, hi, 20 * np.log10(tot + 1e-30), 20 * np.log10(left + 1e-30), m.sum()))
+        # What the estimator's own phase scatter forces the "scalar leaves" figure to, if the leak
+        # were perfectly flat: two samples of the same thing 18 deg apart subtract to 0.31 of their
+        # size, so sin(spread/sqrt 2) is the residual a flat leak cannot get below on this capture.
+        pl = np.median(np.abs(b[m])) * np.sin(np.radians(psd) / np.sqrt(2.0))
+        print("   %5d-%5d     %7.1f dB     %7.1f dB        %7.1f dB      %4d"
+              % (lo, hi, 20 * np.log10(tot + 1e-30), 20 * np.log10(left + 1e-30),
+                 20 * np.log10(pl + 1e-30), m.sum()))
+    print("   The third column is the floor under the second one: what a *perfectly* flat leak still")
+    print("   leaves once the estimator's own phase scatter is taken off it. If the second column came")
+    print("   out near that floor, the band would hold no measurable slope and the ceiling row would")
+    print("   be describing this file rather than the radio.")
     print("   |b| is the size of the even part of the leak. The second column is the part of it that")
     print("   points a different way at different offsets, which no constant can remove - so that")
     print("   column, not the first, is the ceiling on the correction the radio runs today.")
     print("   If it sits within a few dB of the scatter line above, this capture cannot tell a flat leak")
     print("   from one made of mirror-path delay, and the question the CW tone sweep asks stays open.")
 
+
+
+def ceiling_segments(z, fs, segs=10):
+    """The scalar ceiling, measured on each of `segs` independent slices of one capture.
+
+    The point is to separate two things that look alike in a single number: the width of the leak's
+    incoherent part, and the precision with which this file can measure it. Each slice is 30-60 s of
+    a different noise realisation of the same hardware, so a figure that moves by less than the
+    estimator scatter above is a property of the radio, and a figure that moves only between captures
+    taken on different days is not - which is exactly what happens: see README "The ceiling belongs to
+    the capture".
+    """
+    per = len(z) // segs
+    rows = []
+    for k in range(segs):
+        e, em, zz, _ = spectra(z[k * per:(k + 1) * per])
+        fb, b, cl = leak_bins(fs, e, em, zz)
+        m = (fb > 300) & (fb < 8000) & cl
+        if m.sum() < 8:
+            continue
+        tot = np.sqrt(np.mean(np.abs(b[m]) ** 2))
+        left = np.sqrt(max(np.mean(np.abs(b[m]) ** 2) - abs(b[m].mean()) ** 2, 0.0))
+        rows.append((20 * np.log10(tot + 1e-30), 20 * np.log10(left + 1e-30)))
+    if not rows:
+        print("   no clean bins to grade")
+        return
+    a = np.array(rows)
+    print("   over %d x %.0f s slices, 300-8000 Hz:" % (len(rows), per / fs))
+    print("      leak      " + " ".join("%.1f" % v for v in a[:, 0]))
+    print("      leaves    " + " ".join("%.1f" % v for v in a[:, 1]))
+    print("   spread %.2f dB inside this file. Two captures from different days disagree by more than"
+          % (a[:, 1].max() - a[:, 1].min()))
+    print("   that, so only figures from the same file can be compared with each other - see README,")
+    print("   The ceiling belongs to the capture.")
 
 def pair_report(fs, y_off, y_on, name_off="off", name_on="on"):
     """Grade a corrector from a matched pair of captures of the same band noise.
@@ -660,6 +720,16 @@ if __name__ == '__main__':
         if not channel_check(za, fs) | channel_check(zb, fs):
             raise SystemExit(2)
         pair_report(fs, za, zb)
+        raise SystemExit(0)
+    if args[0] == '--segments':
+        for path in args[1:]:
+            if path.startswith('--'):
+                continue
+            z, fs = read_wav(path)
+            print("== %s" % path)
+            if not channel_check(z, fs):
+                raise SystemExit(2)
+            ceiling_segments(z, fs)
         raise SystemExit(0)
     for path in [a for a in args if not a.startswith('--')]:
         z, fs = read_wav(path)

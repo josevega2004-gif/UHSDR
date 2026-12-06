@@ -300,6 +300,12 @@ iqwav-pair:
 	@test -n "$(OFF)" -a -n "$(ON)" || { echo "usage: make -C support/digi iqwav-pair OFF=off.wav ON=on.wav"; exit 1; }
 	@python3 iqwav.py --pair $(OFF) $(ON)
 
+# the scalar ceiling again, but on ten independent slices of one capture: a figure that moves a few
+# tenths of a dB across slices is the radio, one that moves only between days is the session
+iqwav-segments:
+	@test -n "$(FILE)" || { echo "usage: make -C support/digi iqwav-segments FILE=capture.wav"; exit 1; }
+	@python3 iqwav.py --segments $(FILE)
+
 rtty-shift: digi_bench
 	@./digi_bench rtty-shift
 
