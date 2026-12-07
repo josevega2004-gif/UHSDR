@@ -2267,8 +2267,13 @@ static void AudioDriver_RxHandleTwinpeaks(const iq_correction_data_t* iq_corr_p)
         //                         we can't do the restart inside the audio interrupt
 
     {   // Moseley & Slump (2006) eq. (33)
-        // this gives us the phase error between I & Q in radians
-        float32_t phase_IQ_cur = asinf(iq_corr_p->teta1 / iq_corr_p->teta3);
+        // this gives us the phase error between I & Q in radians.
+        // Clamp the ratio: a transient or a noise-only block can push it outside [-1, 1],
+        // where asinf() returns NaN and the NaN comparisons below silently mark the
+        // twin-peaks test as done instead of acting on it.
+        float32_t ratio = iq_corr_p->teta1 / iq_corr_p->teta3;
+        ratio = (ratio > 1.0f) ? 1.0f : ((ratio < -1.0f) ? -1.0f : ratio);
+        float32_t phase_IQ_cur = asinf(ratio);
 
         // we combine 50 cycles (1/30s) to calculate the "final" phase_IQ
         if (phase_IQ_runs == 0)
