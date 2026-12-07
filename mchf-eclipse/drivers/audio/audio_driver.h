@@ -110,6 +110,13 @@ typedef struct {
 #define	IQ_BUFSZ 	(2*IQ_BLOCK_SIZE)
 #define AUDIO_BUFSZ    (2*AUDIO_BLOCK_SIZE)
 
+// I/Q auto-correction pause gate, expressed as a fraction of full scale. The correction
+// path works on samples scaled to +/-32767, so the RMS threshold in sample units is
+// IQ_CORR_GATE_FS * 32767 (about 655). 0.02 is the value validated by ES_GATE in
+// support/digi/iqi_est.c; keep the two in step if the threshold is retuned.
+#define IQ_CORR_GATE_FS     0.02f
+#define IQ_CORR_GATE_RMS    (IQ_CORR_GATE_FS * 32767.0f)
+
 // Audio filter
 #define FIR_RXAUDIO_BLOCK_SIZE		IQ_BLOCK_SIZE
 #define FIR_RXAUDIO_NUM_TAPS		16 // maximum number of taps in the decimation and interpolation FIR filters

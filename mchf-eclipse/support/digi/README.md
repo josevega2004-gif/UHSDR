@@ -3540,17 +3540,17 @@ equals `auto` everywhere a signal exists, because the gate never fires - that id
 gate is inert in the case it is not meant for).
 
 This is now in the firmware: `AudioDriver_RxHandleIqCorrection` skips the three filter updates, the
-`M_c1`/`M_c2` recomputation and the `teta*_old` handoff when the block RMS is under 0.0032 (-50 dBFS),
-which is well below speech at any usable RF gain, and a wrong freeze only holds the last coefficients
-for a block. The threshold itself is the soft part of this change and it is not measured: 0.0032 is
--50 dBFS, which is comfortably below speech and comfortably above nothing in particular, because the
-bench generates signals normalised to a peak level while the radio's buffers carry whatever the RF gain
-stage hands it. On air this wants checking at both ends of the gain range - a quiet-band freeze that
-never fires because the noise floor sits above it is a no-op, and one that fires during weak speech
-turns the corrector off when it is most wanted. Neither is detectable from here. In the bench table the
-pause row and the voice rows are separated by a factor of about 20 in level, so the *conclusion* (freeze
-while quiet, inert while not) holds; the *constant* is a placeholder and should be treated like the
-30 kHz corner in the section above.
+`M_c1`/`M_c2` recomputation and the `teta*_old` handoff when the block RMS is under `IQ_CORR_GATE_RMS`,
+which is 0.02 of full scale (about 655 units on this path's +/-32767 sample scale, roughly -34 dB
+relative to full scale). That is well below speech at any usable RF gain, and a wrong freeze only holds
+the last coefficients for a block. The threshold remains the soft part of this change: it is the value
+`ES_GATE` validates, but the radio's noise floor depends on the RF gain stage, so on air it wants
+checking at both ends of the gain range - a quiet-band freeze that never fires because the noise floor
+sits above it is a no-op, and one that fires during weak speech turns the corrector off when it is most
+wanted. Neither is detectable from here. In the bench table the pause row and the voice rows are
+separated by a factor of about 20 in level, so the *conclusion* (freeze while quiet, inert while not)
+holds; the *constant* is a policy choice and should be treated like the 30 kHz corner in the section
+above.
 Cost: **+136 bytes of text, no RAM, about 0.17 % of the F407** at 48 kHz on the 1.5
 cycles-per-operation model, and it buys back the drift that otherwise accumulates while nobody is
 transmitting - most visibly on a weak-signal band at night, which is exactly when a station finally

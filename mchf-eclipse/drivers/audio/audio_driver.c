@@ -2354,15 +2354,16 @@ static void AudioDriver_RxHandleIqCorrection(float32_t* i_buffer, float32_t* q_b
         // statistics are still noise-dominated there - that case needs a different answer (see the
         // README section), not this one.
         //
-        // 0.0032 is about -50 dBFS on these buffers, well under any speech the receiver is actually
-        // hearing at any usable RF gain, so the risk of freezing on a real signal is small; freezing
-        // wrongly would merely hold the last coefficients instead of tracking.
+        // The threshold is expressed in full-scale units and converted to this path's +/-32767
+        // sample scale by IQ_CORR_GATE_RMS. 0.02 FS is the value the bench validated (ES_GATE);
+        // a normalized 0.0032 copied here unmodified would be about -140 dBFS on these buffers,
+        // not -50 dBFS, and could never fire on a real noise floor.
         float32_t iq_blk_pwr = 0.0f;
         for(uint32_t i = 0; i < blockSize; i++)
         {
             iq_blk_pwr += i_buffer[i] * i_buffer[i] + q_buffer[i] * q_buffer[i];
         }
-        const bool iq_update = (sqrtf(iq_blk_pwr / (2.0f * blockSize)) >= 0.0032f);
+        const bool iq_update = (sqrtf(iq_blk_pwr / (2.0f * blockSize)) >= IQ_CORR_GATE_RMS);
 
         if(iq_update)
         {
