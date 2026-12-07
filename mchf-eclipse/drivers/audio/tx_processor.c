@@ -54,6 +54,9 @@ static arm_biquad_casd_df1_inst_f32 IIR_TX_biquad =
 };
 
 static float32_t   __MCHF_SPECIALMEM audio_delay_buffer    [AUDIO_DELAY_BUFSIZE];
+static uint32_t    alc_delay_inbuf;     // delay-ring write index, reset for every transmission
+_Static_assert((AUDIO_DELAY_BUFSIZE % AUDIO_BLOCK_SIZE) == 0,
+               "ALC delay ring must hold a whole number of audio blocks");
 
 /**
  * This runs the preparation directly before going into transmit (runs in interrupt!)
@@ -62,6 +65,8 @@ static float32_t   __MCHF_SPECIALMEM audio_delay_buffer    [AUDIO_DELAY_BUFSIZE]
 void TxProcessor_PrepareRun()
 {
     arm_fill_f32(0, audio_delay_buffer, AUDIO_DELAY_BUFSIZE);
+    alc_delay_inbuf = 0;
+    ads.alc_val = ALC_VAL_MAX;      // start each transmission at unity gain
 }
 
 /**
@@ -171,7 +176,7 @@ static void TxProcessor_FillSideToneAudioBuffer(audio_block_t const src, AudioSa
  */
 static void TxProcessor_VoiceCompressor(audio_block_t a_block, int16_t blockSize, float gain_scaling)
 {
-    static uint32_t alc_delay_inbuf = 0, alc_delay_outbuf;
+    uint32_t alc_delay_outbuf;
 
     if (ts.tx_comp_level > -1)
     {
@@ -182,45 +187,46 @@ static void TxProcessor_VoiceCompressor(audio_block_t a_block, int16_t blockSize
             float32_t gain_calc = ((float32_t)ts.alc_tx_postfilt_gain_var)/2.0 +0.5 ;
 
             // get post-filter gain setting
-            // offset it so that 2 = unity
+            // offset it so that 1 = unity (the default and minimum)
             arm_scale_f32(a_block, gain_calc, a_block, blockSize);      // use optimized function to apply scaling to I/Q buffers
         }
 
         // Do ALC processing on audio buffer - look-ahead type by KA7OEI
-        if (false)
+        for(uint16_t i = 0; i < blockSize; i++)
         {
-            arm_fill_f32(ALC_VAL_MAX * gain_scaling, adb.agc_valbuf, blockSize);
-        }
-        else
-        {
-            for(uint16_t i = 0; i < blockSize; i++)
+            // perform ALC on post-filtered audio (You will notice the striking similarity to the AGC code!)
+
+            // calculate current level by scaling it with ALC value
+            float32_t alc_var = fabsf(a_block[i] * ads.alc_val)/ALC_KNEE - 1.0; // calculate difference between ALC value and "knee" value
+            if(alc_var < 0)     // is audio below ALC "knee" value?
             {
-                // perform ALC on post-filtered audio (You will notice the striking similarity to the AGC code!)
-
-                // calculate current level by scaling it with ALC value
-                float32_t alc_var = fabsf(a_block[i] * ads.alc_val)/ALC_KNEE - 1.0; // calculate difference between ALC value and "knee" value
-                if(alc_var < 0)     // is audio below ALC "knee" value?
-                {
-                    // alc_var is a negative value, so the resulting expression is negative
-                    // but we want to increase the alc_val -> we subtract it
-                    ads.alc_val -= ads.alc_val * ads.alc_decay * alc_var;   // (ALC DECAY) Yes - Increase gain slowly
-                }
-                else
-                {
-                    // alc_var is a positive value
-                    ads.alc_val -= ads.alc_val * ALC_ATTACK * alc_var;  // Fast attack to increase gain
-                    if(ads.alc_val < ALC_VAL_MIN)   // Prevent zero or "negative" gain values
-                    {
-                        ads.alc_val = ALC_VAL_MIN;
-                    }
-                }
-                if(ads.alc_val > ALC_VAL_MAX)   // limit to fixed values within the code
-                {
-                    ads.alc_val = ALC_VAL_MAX;
-                }
-
-                adb.agc_valbuf[i] = (ads.alc_val * gain_scaling);   // store in "running" ALC history buffer for later application to audio data
+                // alc_var is a negative value, so the resulting expression is negative
+                // but we want to increase the alc_val -> we subtract it
+                ads.alc_val -= ads.alc_val * ads.alc_decay * alc_var;   // (ALC DECAY) Yes - Increase gain slowly
             }
+            else
+            {
+                // alc_var is a positive value. Cap it before applying the attack: a signal far
+                // above the knee would otherwise make (1 - ALC_ATTACK * alc_var) negative,
+                // clamp the gain to ALC_VAL_MIN and mute the tail of the transient for a
+                // few hundred milliseconds. At most 10 % gain reduction per sample is plenty
+                // with the look-ahead delay below.
+                if(alc_var > 1.0f)
+                {
+                    alc_var = 1.0f;
+                }
+                ads.alc_val -= ads.alc_val * ALC_ATTACK * alc_var;  // Fast attack to reduce gain
+                if(ads.alc_val < ALC_VAL_MIN)   // Prevent zero or "negative" gain values
+                {
+                    ads.alc_val = ALC_VAL_MIN;
+                }
+            }
+            if(ads.alc_val > ALC_VAL_MAX)   // limit to fixed values within the code
+            {
+                ads.alc_val = ALC_VAL_MAX;
+            }
+
+            adb.agc_valbuf[i] = (ads.alc_val * gain_scaling);   // store in "running" ALC history buffer for later application to audio data
         }
 
         // Delay the post-ALC audio slightly so that the ALC's "attack" will very slightly lead the audio being acted upon by the ALC.
