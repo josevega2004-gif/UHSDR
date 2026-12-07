@@ -3556,6 +3556,15 @@ cycles-per-operation model, and it buys back the drift that otherwise accumulate
 transmitting - most visibly on a weak-signal band at night, which is exactly when a station finally
 arriving is heard with its opposite sideband on top of it.
 
+**A band change now drops the learned coefficients.** `M_c1`/`M_c2` are one global pair, and
+`adb.iq_corr` used to survive a band change because it was only cleared by
+`AudioDriver_SetProcessingChain`, i.e. by a mode or filter-width change. `RadioManagement_ChangeFrequency`
+now calls `AudioDriver_ResetRxIqCorrection()` while receiving when the band or the switched RF filter
+bank changes, so each band starts at unity and the loop re-learns from that band's own statistics. A
+quiet new band then stays at unity instead of carrying the previous band's mismatch, which the pause
+gate would otherwise freeze into place. This does not make the correction a per-band calibration; it
+only stops one band's answer from being applied to the next.
+
 **Averaging the moments longer does not help.** `whole` (sum the 32-sample moments raw across a full
 time constant, divide once) is worse than `auto` on every row: on the voice rows the corrected sign
 leaves it only about 0.6-0.7 dB behind rather than the 3-5 dB a sign error made it look, but it remains

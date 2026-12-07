@@ -728,6 +728,30 @@ bool RadioManagement_ChangeFrequency(bool force_update, uint32_t dial_freq,uint8
             RadioManagement_SetHWFiltersForFrequency(tune_freq_real);  // check the filter status with the new frequency update
             AudioManagement_CalcIqPhaseGainAdjust(tune_freq_real);
 
+            // The automatic I/Q corrector is frequency-flat and has no idea which band it is on:
+            // it keeps adapting one global M_c1/M_c2 pair. Carrying that pair into a new band applies
+            // the old front end's correction to the new one, so drop it when the band (or the switched
+            // RF filter bank) changes. The loop re-learns from the new band's own statistics whenever
+            // the band carries signal; a quiet band is left at unity instead of at another band's
+            // mismatch, which the pause gate would otherwise freeze into place.
+            //
+            // Only track the RX band: the corrector is receive-only, and in split operation the dial
+            // follows the TX VFO while transmitting, so an unguarded check would reset the RX
+            // coefficients every time a cross-band split keyed and never let them settle.
+            if(txrx_mode == TRX_MODE_RX)
+            {
+                static uint32_t iq_band_last = 0xFFFFFFFFu;
+                static uint8_t  iq_filter_band_last = 0xFFu;
+                const uint32_t iq_band_now = RadioManagement_GetBand(dial_freq)->band_mode;
+
+                if((iq_band_now != iq_band_last) || (ts.filter_band != iq_filter_band_last))
+                {
+                    AudioDriver_ResetRxIqCorrection();
+                    iq_band_last = iq_band_now;
+                    iq_filter_band_last = ts.filter_band;
+                }
+            }
+
             // Inform Spectrum Display code that a frequency change has happened
             ts.dial_moved = 1;
         }

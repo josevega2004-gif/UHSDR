@@ -725,6 +725,21 @@ static void AudioDriver_SetRxIqCorrection()
     adb.iq_corr.teta3_old = 0.0;
 }
 
+/**
+ * @brief Forget the automatic I/Q corrector's learned coefficients.
+ *
+ * The automatic branch converges on one analogue front end's gain/phase mismatch, and
+ * M_c1/M_c2 are a single global pair rather than a per-band table. Carrying them into a
+ * different band or RF filter bank therefore applies the previous front end's correction
+ * to the new one. Reset to unity when that happens; the loop re-learns from the new band's
+ * own statistics whenever it carries signal, and a quiet band is left uncorrected instead
+ * of being corrected with another band's coefficients.
+ */
+void AudioDriver_ResetRxIqCorrection(void)
+{
+    AudioDriver_SetRxIqCorrection();
+}
+
 
 
 /*+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++

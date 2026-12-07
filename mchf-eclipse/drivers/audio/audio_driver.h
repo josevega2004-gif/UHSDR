@@ -697,6 +697,7 @@ extern lLMS leakyLMS;
 // Exports
 void AudioDriver_Init(void);
 void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr);
+void AudioDriver_ResetRxIqCorrection(void);
 int32_t AudioDriver_GetTranslateFreq(void);
 void AudioDriver_SetSamPllParameters (void);
 
