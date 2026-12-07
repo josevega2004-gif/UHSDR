@@ -57,7 +57,7 @@
 #define ES_BLOCK  32           /* IQ_BLOCK_SIZE = IQ_SAMPLE_RATE / IQ_INTERRUPT_FREQ */
 #define ES_N      65536        /* run length 1.366 s, and the FFT length            */
 #define ES_A      0.003f       /* the firmware's loop-filter step                   */
-#define ES_GATE   0.02f
+#define ES_GATE   0.02f        /* firmware: IQ_CORR_GATE_FS, scaled to +/-32767 there */
 
 int iqi_est_selftest(void);        /* "this block carries signal", fraction of full scale */
 
@@ -94,7 +94,7 @@ static void es_update(es_t* e, const float* i, const float* q, int mode)
         if (e->ns < 333) return;
         a1 = e->s1 / (float)e->ns; a2 = e->s2 / (float)e->ns; a3 = e->s3 / (float)e->ns;
         e->s1 = e->s2 = e->s3 = 0.0f; e->ns = 0;
-        e->t1 = a1; e->t2 = a2; e->t3 = a3;
+        e->t1 = -a1; e->t2 = a2; e->t3 = a3;
     }
     else
     {

@@ -3501,15 +3501,15 @@ afterwards can only be the image, and the metric needs no assumption about what 
 
 | front end | input | none | auto | gated | whole | ceil | implied: auto / gated / whole |
 |---|---|---|---|---|---|---|---|
-| flat -48 dB | CW tone 1 kHz | -40.6 | -54.0 | -54.0 | -45.8 | -54.4 | -38.7 / -38.7 / -40.0 |
-| flat -48 dB | USB voice noise | -39.2 | -44.4 | -44.4 | -41.5 | -45.7 | -40.6 / -40.6 / -40.0 |
+| flat -48 dB | CW tone 1 kHz | -40.6 | -54.0 | -54.0 | -47.4 | -54.4 | -38.7 / -38.7 / -40.0 |
+| flat -48 dB | USB voice noise | -39.2 | -44.4 | -44.4 | -43.8 | -45.7 | -40.6 / -40.6 / -40.0 |
 | flat -48 dB | voice at 0 dB SNR | -3.2 | -3.2 | -3.2 | -3.2 | -3.2 | -34.5 / -34.5 / -33.9 |
 | flat -48 dB | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-32.9 / -240.0** / -30.2 |
-| flat -80 dB | USB voice noise | -45.5 | -44.4 | -44.4 | -43.8 | -45.7 | -49.5 / -49.5 / -46.0 |
+| flat -80 dB | USB voice noise | -45.5 | -44.4 | -44.4 | -43.7 | -45.7 | -49.5 / -49.5 / -46.0 |
 | flat -80 dB | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-32.8 / -240.0** / -29.1 |
 | flawless analogue | USB voice noise | -45.5 | -44.3 | -44.3 | -43.5 | -45.5 | -62.2 / -62.2 / -53.2 |
 | flawless analogue | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | **-35.6 / -240.0** / -31.7 |
-| -48 dB + 2 % corners | USB voice noise | -39.0 | -44.3 | -44.3 | -38.8 | -45.4 | -38.1 / -38.1 / -39.3 |
+| -48 dB + 2 % corners | USB voice noise | -39.0 | -44.3 | -44.3 | -43.6 | -45.4 | -38.1 / -38.1 / -39.3 |
 | -48 dB + 2 % corners | pause, open band | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | -35.3 / -240.0 / -30.9 |
 
 Two rows cannot be read off the side-ratio columns at all, which is worth saying plainly: the 0 dB SNR
@@ -3519,7 +3519,7 @@ between two symmetric halves equally. Those are the rows the last three columns 
 
 A third row is partly floor-limited: on the CW tone, `auto`, `gated` and `ceil` all land at about -54 dB
 because that is where the rectangular window's leakage puts the floor for a one-sided tone, so the row
-can say that `whole` (-45.8) is worse but cannot separate three correctors that have all arrived. The
+can say that `whole` (-47.4) is worse but cannot separate three correctors that have all arrived. The
 Hann window in the adaptive run below exists for exactly this reason.
 
 That `ceil` figure was wrong when this table was first published - it read -40.6, the same as `none`.
@@ -3557,8 +3557,10 @@ transmitting - most visibly on a weak-signal band at night, which is exactly whe
 arriving is heard with its opposite sideband on top of it.
 
 **Averaging the moments longer does not help.** `whole` (sum the 32-sample moments raw across a full
-time constant, divide once) is no better than `auto` on any row, and worse on the pause. The problem is
-not the smoothing, it is what is being smoothed.
+time constant, divide once) is worse than `auto` on every row: on the voice rows the corrected sign
+leaves it only about 0.6-0.7 dB behind rather than the 3-5 dB a sign error made it look, but it remains
+clearly worse on the CW rows and on the pause. The problem is not the smoothing, it is what is being
+smoothed.
 
 **The correction's own form is complete, so "mix into the other branch instead" is not a fix.** The
 firmware has two real knobs, `M_c1` and `M_c2`; written complex, `y' = alpha*y + beta*conj(y)` with
