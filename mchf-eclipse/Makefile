@@ -405,6 +405,20 @@ digi-bench:
 	# channel) and a synthetic weather fax broadcast is decoded by the reference demodulator
 	@$(MAKE) -C $(ROOTLOC)/support/digi test
 
+.PHONY: wspra-bench
+wspra-bench:
+	# run the WSPR encoder host bench, see support/wspra: the encoder is checked against an
+	# independently written decoder and against the 162 bit sync vector, and its type 3 path
+	# against five real stations from the public spot database, whose grids and power levels
+	# hundreds of independent receivers already agreed on
+	@$(MAKE) -C $(ROOTLOC)/support/wspra test
+
+.PHONY: locinfo-bench
+locinfo-bench:
+	# run the Maidenhead helper host bench, see support/locinfo: known locators and positions are
+	# paired against published facts, not against this unit's own inverse
+	@$(MAKE) -C $(ROOTLOC)/support/locinfo test
+
 .PHONY: iqwav-check
 iqwav-check:
 	# prove the I/Q capture analyser in support/digi/iqwav.py against synthetic mismatches whose

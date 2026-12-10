@@ -321,3 +321,17 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq dosfstools
           ./support/fs/run-fs-check.sh
+
+  wspra-bench:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      # the WSPR encoder is transmit only and never keys anything, so this runs on the build
+      # machine: the frame it produces is decoded by an independently written decoder and its
+      # symbols are compared against the published sync vector
+      - name: Run the WSPR encoder host bench
+        working-directory: mchf-eclipse
+        run: make wspra-bench
+      - name: Run the Maidenhead helper host bench
+        working-directory: mchf-eclipse
+        run: make locinfo-bench
