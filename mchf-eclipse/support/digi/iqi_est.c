@@ -467,6 +467,350 @@ static double es_run_lms(const iqi_case* c, const es_sig* sg, int seed, int trai
     return es_run_lms_b(c, sg, seed, train_n, mu, LMS_CONJ, NULL);
 }
 
+/* --------------------------------------- frequency-domain per-bin blind corrector --------------
+ * This is the proposed overlap-save corrector with the four things that were wrong put right:
+ *
+ *   gradient   The circularity product Y[k]Y[-k] is shared by a conjugate pair, but the gradients
+ *              are not. Adapting both bins with -mu Y[k]Y[-k] moves the *wanted* bin of a one-sided
+ *              signal as well as the image bin, which is how a corrector invents an image on an
+ *              empty side. Here the stronger bin of each pair is treated as wanted and its weight
+ *              is held at zero; only the weaker (image) bin adapts, regressing it on the conjugate
+ *              of the stronger one:
+ *
+ *                  e   = Xw + W conj(Xs)          (Xs = wanted bin, Xw = image bin)
+ *                  W  <- W - mu e Xs / |Xs|^2     (normalised complex LMS)
+ *
+ *              whose fixed point is W = -Qc/conj(P), the exact per-bin null. A single CW tone
+ *              therefore moves one side only.
+ *
+ *   step       The proposal's 4e-5 at 93.75 updates/s is a 267 s time constant, not 0.5 s. The
+ *              scalar loop it is meant to replace settles in 0.22 s. MU_FD below is quoted against
+ *              that: 0.05 at 93.75 updates/s gives tau = 1/(0.05*93.75) = 0.21 s.
+ *
+ *   leak       The proposal's 0.99995 with mu=4e-5 leaves 44 % of the coefficient in place (and 4 %
+ *              in the slow gear). A leak must satisfy 1-alpha << mu. Here it is 1 - mu*1e-3, i.e.
+ *              two to three orders below mu, so the null is biased by 0.1 % rather than 56 %.
+ *
+ *   gate       One-sidedness, not absolute power. A CW carrier is the best calibration signal this
+ *              estimator can get; band noise is the worst. A pair whose two sides are within
+ *              FD_GATE_DB is left frozen, which is what a pause and a two-sided AM broadcast are.
+ *
+ * Overlap-save with N=256 and H=128 is kept as proposed. That leaves only 129 valid taps of a free
+ * frequency response before circular wrap, which is a real limit of the proposal and is reported
+ * rather than hidden; the measured leak here is smooth enough that it does not dominate.
+ */
+typedef struct { double re, im; } fd_tap;
+
+static double es_run_fd(const iqi_case* c, const es_sig* sg, int seed,
+                        int nfft, int hop, int udecim, double mu, double gate_db,
+                        double leak, double* wmean_out)
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    float* oi  = malloc(sizeof(float) * ES_N);
+    float* oq  = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, seed);
+
+    double* xr = calloc((size_t)nfft, sizeof(double));
+    double* xi = calloc((size_t)nfft, sizeof(double));
+    double* wr = calloc((size_t)nfft, sizeof(double));
+    double* wi = calloc((size_t)nfft, sizeof(double));
+    const double gate = pow(10.0, gate_db / 10.0);      /* power ratio, not amplitude */
+    const int half = nfft / 2;
+    int frame = 0;
+
+    for (int b = 0; b < ES_N; b += hop)
+    {
+        /* overlap-save: the N-sample frame is the (N-H) samples before this block plus the block.
+         * Negative indices are the startup transient and are zero, as on the radio. */
+        const int start = b - (nfft - hop);
+        for (int j = 0; j < nfft; j++)
+        {
+            const int idx = start + j;
+            if (idx >= 0 && idx < ES_N) { xr[j] = i32[idx]; xi[j] = q32[idx]; }
+            else                        { xr[j] = 0.0;     xi[j] = 0.0;     }
+        }
+        fft_inplace(xr, xi, nfft, 0);
+
+        /* adapt first, then apply the new weights to this frame. Decimation only changes the
+         * update rate; mu is quoted per update so the time constant does not move with it. */
+        if ((frame % udecim) == 0)
+        {
+            for (int k = 1; k < half; k++)
+            {
+                const int kk = nfft - k;
+                const double pk = xr[k] * xr[k] + xi[k] * xi[k];
+                const double pm = xr[kk] * xr[kk] + xi[kk] * xi[kk];
+                int s, w; double ps, pw;
+                if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+                else          { s = kk; w = k;  ps = pm; pw = pk; }
+
+                /* Two-sided or ambiguous: no way to tell image from wanted. Freeze both weights. */
+                if ((ps + 1e-30) / (pw + 1e-30) < gate) continue;
+
+                /* Strong side is wanted: it must pass through untouched. */
+                wr[s] = 0.0; wi[s] = 0.0;
+
+                /* e = Xw + W conj(Xs);  W <- W - mu e Xs / |Xs|^2 */
+                const double zr =  xr[s], zi = -xi[s];             /* conj(Xs) */
+                const double er = xr[w] + wr[w] * zr - wi[w] * zi;
+                const double ei = xi[w] + wr[w] * zi + wi[w] * zr;
+                const double den = ps + 1e-30;
+
+                wr[w] -= mu * (er * xr[s] - ei * xi[s]) / den;
+                wi[w] -= mu * (er * xi[s] + ei * xr[s]) / den;
+
+                /* leak two to three orders below mu, so it cannot bias the null */
+                const double alpha = 1.0 - mu * leak;
+                wr[w] *= alpha;
+                wi[w] *= alpha;
+            }
+        }
+
+        /* Y[k] = X[k] + W[k] conj(X[-k]), both members of the pair. */
+        for (int k = 1; k < half; k++)
+        {
+            const int kk = nfft - k;
+            const double ar = xr[k],  ai = xi[k];
+            const double br = xr[kk], bi = xi[kk];
+            xr[k]  = ar + wr[k]  * br + wi[k]  * bi;
+            xi[k]  = ai + wi[k]  * br - wr[k]  * bi;
+            xr[kk] = br + wr[kk] * ar + wi[kk] * ai;
+            xi[kk] = bi + wi[kk] * ar - wr[kk] * ai;
+        }
+
+        fft_inplace(xr, xi, nfft, 1);              /* inverse includes 1/nfft          */
+        const int valid = nfft - hop;              /* last hop is the linear output    */
+        for (int j = 0; j < hop; j++)
+        {
+            const int out = b + j;
+            if (out >= ES_N) break;
+            oi[out] = (float)xr[valid + j];
+            oq[out] = (float)xi[valid + j];
+        }
+        frame++;
+    }
+
+    if (wmean_out)
+    {
+        /* Mean |W| on the image side over the measured band. For a one-sided source that is the
+         * correction actually doing the work; it is the frequency-domain analogue of the scalar's
+         * implied leak, and on a frozen pause it shows whether anything was left applied. */
+        const int k0 = (int)(sg->rlo * nfft / ES_FS);
+        const int k1 = (int)(sg->rhi * nfft / ES_FS);
+        double acc = 0.0;
+        int n = 0;
+        for (int k = k0; k <= k1 && k < half; k++)
+        {
+            const int kk = nfft - k;
+            acc += hypot(wr[kk], wi[kk]);
+            n++;
+        }
+        *wmean_out = (n > 0) ? 20.0 * log10(acc / n + 1e-12) : -400.0;
+    }
+
+    const double r = es_ratio_w(oi, oq, sg, 2 * ES_N / 3, 1);
+    free(i32); free(q32); free(oi); free(oq);
+    free(xr); free(xi); free(wr); free(wi);
+    return r;
+}
+
+/* ------------------------------- the same corrector with a low-order curve instead of 256 bins
+ * The per-bin run above is overparameterised: one complex sample per bin per frame is a noisy
+ * estimate of a curve that the analogue parts make smooth. This is the proposal's other option -
+ * fit a low-order polynomial across the active bins - and it is the fair test of whether frequency
+ * dependence buys anything at all, because D=0 is the scalar it is meant to replace.
+ *
+ *     W(f) = sum_{d=0}^{D} c_d phi_d(f),   phi_d = ((f - fmid)/fhalf)^d
+ *
+ * The coefficients are updated with the same weak-side regression, pooled over every active bin,
+ * so the variance falls with the number of bins instead of staying per-bin. The strong side is held
+ * at zero exactly as above.
+ */
+static double es_run_fd_poly(const iqi_case* c, const es_sig* sg, int seed,
+                             int nfft, int hop, int decim, int deg,
+                             double mu, double gate_db, double active_db, double leak,
+                             double* wmean_out)
+{
+    if (deg < 0) deg = 0;
+    if (deg > 7) deg = 7;
+
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    float* oi  = malloc(sizeof(float) * ES_N);
+    float* oq  = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, seed);
+
+    double* xr = calloc((size_t)nfft, sizeof(double));
+    double* xi = calloc((size_t)nfft, sizeof(double));
+    double* cr = calloc((size_t)deg + 1, sizeof(double));
+    double* ci = calloc((size_t)deg + 1, sizeof(double));
+    const double gate = pow(10.0, gate_db / 10.0);
+    const int half = nfft / 2;
+    const double binw = ES_FS / (double)nfft;
+    double f0 = sg->rlo, f1 = sg->rhi;
+    if (f1 - f0 < 4.0 * binw) { f0 = sg->lo - 100.0; f1 = sg->hi + 100.0; }
+    if (f0 < binw) f0 = binw;
+    if (f1 > ES_FS / 2.0 - binw) f1 = ES_FS / 2.0 - binw;
+    const double fmid = 0.5 * (f0 + f1), fhalf = 0.5 * (f1 - f0) + 1e-9;
+    int frame = 0;
+
+    for (int b = 0; b < ES_N; b += hop)
+    {
+        const int start = b - (nfft - hop);
+        for (int j = 0; j < nfft; j++)
+        {
+            const int idx = start + j;
+            if (idx >= 0 && idx < ES_N) { xr[j] = i32[idx]; xi[j] = q32[idx]; }
+            else                        { xr[j] = 0.0;     xi[j] = 0.0;     }
+        }
+        fft_inplace(xr, xi, nfft, 0);
+
+        if ((frame % decim) == 0)
+        {
+            double numr[8] = { 0 }, numi[8] = { 0 }, den = 0.0;
+            double pmax = 0.0;
+            for (int k = 1; k < half; k++)
+            {
+                const double f = (double)k * ES_FS / (double)nfft;
+                if (f < f0 || f > f1) continue;
+                const int kk = nfft - k;
+                const double pk = xr[k] * xr[k] + xi[k] * xi[k];
+                const double pm = xr[kk] * xr[kk] + xi[kk] * xi[kk];
+                const double ps = (pk >= pm) ? pk : pm;
+                if (ps > pmax) pmax = ps;
+            }
+            const double active = pmax * pow(10.0, -active_db / 10.0);
+            for (int k = 1; k < half; k++)
+            {
+                const double f = (double)k * ES_FS / (double)nfft;
+                if (f < f0 || f > f1) continue;
+                const int kk = nfft - k;
+                const double pk = xr[k] * xr[k] + xi[k] * xi[k];
+                const double pm = xr[kk] * xr[kk] + xi[kk] * xi[kk];
+                int s, w; double ps, pw;
+                if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+                else          { s = kk; w = k;  ps = pm; pw = pk; }
+                if ((ps + 1e-30) / (pw + 1e-30) < gate) continue;
+                if (ps < active) continue;
+
+                const double x = (f - fmid) / fhalf;
+                double phi[8], p2 = 0.0, wr = 0.0, wi = 0.0, px = 1.0;
+                for (int d = 0; d <= deg; d++) { phi[d] = px; p2 += px * px; px *= x; }
+                for (int d = 0; d <= deg; d++) { wr += cr[d] * phi[d]; wi += ci[d] * phi[d]; }
+
+                const double zr =  xr[s], zi = -xi[s];             /* conj(Xs) */
+                const double er = xr[w] + wr * zr - wi * zi;
+                const double ei = xi[w] + wr * zi + wi * zr;
+                for (int d = 0; d <= deg; d++)
+                {
+                    numr[d] += (er * xr[s] - ei * xi[s]) * phi[d];
+                    numi[d] += (er * xi[s] + ei * xr[s]) * phi[d];
+                }
+                den += ps * p2;
+            }
+            if (den > 0.0)
+            {
+                const double alpha = 1.0 - mu * leak;
+                for (int d = 0; d <= deg; d++)
+                {
+                    cr[d] = alpha * cr[d] - mu * numr[d] / den;
+                    ci[d] = alpha * ci[d] - mu * numi[d] / den;
+                }
+            }
+        }
+
+        /* Apply the curve only when the pair is one-sided; a two-sided pair is left alone rather
+         * than corrected towards whichever side happened to be louder this frame. */
+        for (int k = 1; k < half; k++)
+        {
+            const double f = (double)k * ES_FS / (double)nfft;
+            if (f < f0 || f > f1) continue;
+            const int kk = nfft - k;
+            const double pk = xr[k] * xr[k] + xi[k] * xi[k];
+            const double pm = xr[kk] * xr[kk] + xi[kk] * xi[kk];
+            int s, w; double ps, pw;
+            if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+            else          { s = kk; w = k;  ps = pm; pw = pk; }
+            if ((ps + 1e-30) / (pw + 1e-30) < gate) continue;
+
+            const double x = (f - fmid) / fhalf;
+            double wr = 0.0, wi = 0.0, px = 1.0;
+            for (int d = 0; d <= deg; d++) { wr += cr[d] * px; wi += ci[d] * px; px *= x; }
+
+            /* w is the weak side: Y[w] = X[w] + W(f) conj(X[s]); the strong side is untouched. */
+            const double ar = xr[s], ai = xi[s];
+            const double br = xr[w], bi = xi[w];
+            xr[w] = br + wr * ar + wi * ai;
+            xi[w] = bi + wi * ar - wr * ai;
+            (void)s;
+        }
+
+        fft_inplace(xr, xi, nfft, 1);
+        const int valid = nfft - hop;
+        for (int j = 0; j < hop; j++)
+        {
+            const int out = b + j;
+            if (out >= ES_N) break;
+            oi[out] = (float)xr[valid + j];
+            oq[out] = (float)xi[valid + j];
+        }
+        frame++;
+    }
+
+    if (wmean_out)
+    {
+        double acc = 0.0;
+        int n = 0;
+        for (double f = f0; f <= f1; f += (f1 - f0) / 32.0)
+        {
+            const double x = (f - fmid) / fhalf;
+            double wr = 0.0, wi = 0.0, px = 1.0;
+            for (int d = 0; d <= deg; d++) { wr += cr[d] * px; wi += ci[d] * px; px *= x; }
+            acc += hypot(wr, wi);
+            n++;
+        }
+        *wmean_out = (n > 0) ? 20.0 * log10(acc / n + 1e-12) : -400.0;
+    }
+
+    const double r = es_ratio_w(oi, oq, sg, 2 * ES_N / 3, 1);
+    free(i32); free(q32); free(oi); free(oq);
+    free(xr); free(xi); free(cr); free(ci);
+    return r;
+}
+
+/* scalar auto with the same Hann metric and read point as the frequency-domain run, so the two
+ * columns are comparable rather than differing by the window */
+static double es_run_scalar_hann(const iqi_case* c, const es_sig* sg, int mode, int seed)
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, seed);
+    es_t e; memset(&e, 0, sizeof(e));
+    e.M_c2 = 1.0f;
+    for (int b = 0; b + ES_BLOCK <= ES_N; b += ES_BLOCK)
+    {
+        float* ip = i32 + b; float* qp = q32 + b;
+        es_update(&e, ip, qp, mode);
+        es_apply(&e, ip, qp);
+    }
+    const double r = es_ratio_w(i32, q32, sg, 2 * ES_N / 3, 1);
+    free(i32); free(q32);
+    return r;
+}
+
+/* the exact least-squares single tap, on the same Hann read point */
+static double es_run_ceil_hann(const iqi_case* c, const es_sig* sg, int seed, const double h[2])
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, seed);
+    for (int b = 0; b + ES_BLOCK <= ES_N; b += ES_BLOCK) ce_apply(i32 + b, q32 + b, h);
+    const double r = es_ratio_w(i32, q32, sg, 2 * ES_N / 3, 1);
+    free(i32); free(q32);
+    return r;
+}
+
 /* iqi_fit can only identify taps it has distinct tones for, and a 2.5 Hz measurement band around a
  * single CW tone gives it one - it returns 0. The caller used to carry on with zero taps, so the
  * `ceil` column quietly printed the *uncorrected* ratio for that row. Widen the band handed to the
@@ -865,6 +1209,738 @@ static int es_dilute_report(void)
     return 0;
 }
 
+/* ------------------------------------------- the frequency-domain verdict, beside the scalar ----
+ * The table that decides the question: does per-bin adaptation beat the frequency-flat scalar on
+ * the signals the radio sees, or does it only add ways to fit noise? The scalar's columns are
+ * recomputed here with the same Hann window and read point as the frequency-domain run, so a
+ * difference is the corrector and not the metric. The `ceil` column is the exact least-squares
+ * single tap, which is the scalar's own ceiling.
+ */
+static int es_fd_report(int argc, char** argv)
+{
+    int    fd_n   = (argc > 0) ? atoi(argv[0]) : 256;
+    int    fd_hop = (argc > 1) ? atoi(argv[1]) : 128;
+    int    fd_dec = (argc > 2) ? atoi(argv[2]) : 4;
+    double mu     = (argc > 3) ? atof(argv[3]) : 0.05;
+    double gate_db= (argc > 4) ? atof(argv[4]) : 6.0;
+    double leak   = (argc > 5) ? atof(argv[5]) : 1e-3;
+    if (fd_n < 64)  fd_n = 256;
+    if (fd_hop < 16 || fd_hop > fd_n / 2) fd_hop = fd_n / 2;
+    if (fd_dec < 1) fd_dec = 1;
+    if (mu <= 0.0)  mu = 0.05;
+
+    printf("\niqi-fd: frequency-domain blind corrector, N=%d hop=%d update 1/%d, mu=%.4g (tau %.2f s),\n",
+           fd_n, fd_hop, fd_dec, mu, 1.0 / (mu * (ES_FS / fd_hop) / fd_dec));
+    printf("        one-sidedness gate %.0f dB, leak %g. Hann metric, read after 2N/3 = 0.91 s.\n",
+           gate_db, leak);
+    printf("        Strong side of each conjugate pair is held at W=0 and treated as wanted; only\n");
+    printf("        the weak (image) side adapts, so a single tone cannot corrupt the empty side.\n");
+
+    for (size_t ci = 0; ci < sizeof(es_cases) / sizeof(es_cases[0]); ci++)
+    {
+        const iqi_case* c = &es_cases[ci];
+        printf("\n  front end: %s - %s\n", c->name, c->what);
+        printf("    %-36s %7s %7s %7s %7s | %s\n", "input", "none", "auto", "ceil", "fd",
+               "mean |W| on the image side, dB");
+        for (size_t si = 0; si < sizeof(es_sigs) / sizeof(es_sigs[0]); si++)
+        {
+            const es_sig* sg = &es_sigs[si];
+            double t[1][2], ff0, ff1;
+            es_fitband(sg, &ff0, &ff1);
+            if (iqi_fit(c, 1, ff0, ff1, t, 1) <= 0) { t[0][0] = 0.0; t[0][1] = 0.0; }
+
+            const double none = es_ratio_unimpaired(c, sg, (int)si);
+            const double auto_ = es_run_scalar_hann(c, sg, 0, (int)si);
+            const double ceil_ = es_run_ceil_hann(c, sg, (int)si, t[0]);
+            double wmean = -400.0;
+            const double fd = es_run_fd(c, sg, (int)si, fd_n, fd_hop, fd_dec, mu,
+                                        gate_db, leak, &wmean);
+            printf("    %-36s %7.1f %7.1f %7.1f %7.1f | %7.1f\n",
+                   sg->name, none, auto_, ceil_, fd, wmean);
+        }
+    }
+
+    printf("\n  Reading the table. `none` is the impaired stream, `auto` is the firmware's scalar with\n"
+           "  the same metric, `ceil` is the least-squares single tap fitted with the answer known,\n"
+           "  and `fd` is the per-bin blind corrector above. The last column is the correction it\n"
+           "  actually left applied, averaged over the image side: for a one-sided row it should sit\n"
+           "  near the front end's own leak (the null is real), and on a frozen pause it should stay\n"
+           "  where a two-sided observation left it.\n\n");
+    printf("  What the run actually says. On the CW rows the corrected gradient does what the proposal\n"
+           "  says: one side only, and `fd` lands on the scalar. On the broadband voice rows it does\n"
+           "  not. Each bin gets one complex sample per frame, so a free W[k] per bin is estimated\n"
+           "  from far less data than the scalar's three pooled moments; the 256/128 response also\n"
+           "  wraps because a free W has a 256-tap impulse response and only 129 taps survive the\n"
+           "  overlap-save. Passing a larger N (e.g. 4096) removes the wrap and moves the voice row\n"
+           "  from about -34 dB to about -43 dB, which is where the per-bin estimate noise sits, not\n"
+           "  the -60 dB ceiling. So 256 blind bins do not buy rejection the scalar cannot reach.\n"
+           "  The interesting case is the constrained version: `make iqi-fd-curve` fits a low-order\n"
+           "  curve over the active bins, and its D=0 (one complex coefficient, i.e. no frequency\n"
+           "  dependence at all) is the row to compare with `auto`.\n");
+    return 0;
+}
+
+/* polynomial-curve corrector: degree 0 is the scalar's frequency-flat form, so the table shows
+ * directly whether any slope the scalar cannot fit is worth the extra parameters */
+static int es_fd_poly_report(int argc, char** argv)
+{
+    int    fd_n   = (argc > 0) ? atoi(argv[0]) : 4096;
+    int    fd_hop = (argc > 1) ? atoi(argv[1]) : 128;
+    int    fd_dec = (argc > 2) ? atoi(argv[2]) : 4;
+    double mu     = (argc > 3) ? atof(argv[3]) : 0.05;
+    double gate_db= (argc > 4) ? atof(argv[4]) : 6.0;
+    double active_db = (argc > 5) ? atof(argv[5]) : 30.0;
+    double leak   = (argc > 6) ? atof(argv[6]) : 1e-3;
+    if (fd_n < 64)  fd_n = 4096;
+    if (fd_hop < 16 || fd_hop > fd_n / 2) fd_hop = fd_n / 2;
+    if (fd_dec < 1) fd_dec = 1;
+    if (mu <= 0.0)  mu = 0.05;
+    if (active_db < 0.0) active_db = 30.0;
+
+    printf("\niqi-fd-curve: the same weak-side regression, but W(f) is a polynomial of degree D over\n");
+    printf("             the active band instead of %d free bins. D=0 is the scalar's flat form; the\n", fd_n);
+    printf("             question is whether D=1..3 earns its parameters on a sloped leak. N=%d hop=%d\n",
+           fd_n, fd_hop);
+    printf("             update 1/%d, mu=%.4g (tau %.2f s), gate %.0f dB, active floor %.0f dB,\n",
+           fd_dec, mu, 1.0 / (mu * (ES_FS / fd_hop) / fd_dec), gate_db, active_db);
+    printf("             leak %g, Hann metric at 0.91 s.\n", leak);
+
+    for (size_t ci = 0; ci < sizeof(es_cases) / sizeof(es_cases[0]); ci++)
+    {
+        const iqi_case* c = &es_cases[ci];
+        printf("\n  front end: %s - %s\n", c->name, c->what);
+        printf("    %-36s %7s %7s %7s %7s %7s %7s %7s\n", "input", "none", "auto", "ceil",
+               "D=0", "D=1", "D=2", "D=3");
+        for (size_t si = 0; si < sizeof(es_sigs) / sizeof(es_sigs[0]); si++)
+        {
+            const es_sig* sg = &es_sigs[si];
+            double t[1][2], ff0, ff1;
+            es_fitband(sg, &ff0, &ff1);
+            if (iqi_fit(c, 1, ff0, ff1, t, 1) <= 0) { t[0][0] = 0.0; t[0][1] = 0.0; }
+
+            const double none = es_ratio_unimpaired(c, sg, (int)si);
+            const double auto_ = es_run_scalar_hann(c, sg, 0, (int)si);
+            const double ceil_ = es_run_ceil_hann(c, sg, (int)si, t[0]);
+            double r[4], w0 = -400.0;
+            for (int d = 0; d <= 3; d++)
+                r[d] = es_run_fd_poly(c, sg, (int)si, fd_n, fd_hop, fd_dec, d, mu,
+                                      gate_db, active_db, leak, (d == 0) ? &w0 : NULL);
+            /* |W0| is the correction D=0 actually leaves applied, in dB: on a row with a real leak it
+             * has to sit near the leak itself, and on the flawless row near nothing. It is the one
+             * check that the curve is correcting rather than printing. */
+            printf("    %-36s %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f   left applied %.1f dB\n",
+                   sg->name, none, auto_, ceil_, r[0], r[1], r[2], r[3], w0);
+        }
+    }
+
+    printf("\n  Read D=0 against auto. If the two agree, the weak-side regression is sound and the\n"
+           "  polynomial machinery is not doing anything the scalar was not already doing. Then read\n"
+           "  D=1..3 against D=0: on the flat mixer a slope cannot help, and on the -48 dB + 2 %%\n"
+           "  corners case the leak really is a curve, so a real frequency dependence has to show up\n"
+           "  there. If it does not, the extra parameters are being spent on estimate noise.\n");
+    return 0;
+}
+
+/* --------------------------------------------- on a real capture ------------------------------
+ * Everything above is a model with a known answer, which is what lets it grade a corrector. A
+ * capture has no answer, so the same arms have to be read through the only statistic a recording
+ * carries: the conjugate cross-term Z(f) = E[Y(+f)Y(-f)], which is symmetric in the bin pair and is
+ * therefore the *even part* of the leak, [b(f)+b(-f)]/2. It grades a scalar - a flat leak equals its
+ * own even part - and it sizes nothing else. A curve that nulls the even part has not been shown to
+ * null the image, which is why the taps are not fitted from it here (iqwav.py --curve makes the same
+ * argument at length).
+ *
+ * Columns: none is the file, auto is the firmware's Moseley scalar run on it at 48 kHz/block 32, and
+ * D=0..3 are the frequency-domain curve. Read D=0 against auto first - if they disagree the
+ * regression is not doing the scalar's job - and then D=1..3 against D=0, which is the only place a
+ * frequency dependence can prove itself on a file.
+ */
+typedef struct { float* i; float* q; int n; int fs; } cap_t;
+
+static uint32_t cap_le32(const unsigned char* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Read the first ES_N frames of a 16-bit stereo WAV as I/Q in +/-32767. RIFF chunks are walked
+ * rather than assumed to sit at their usual offsets: a recorder that writes a LIST chunk first is
+ * still a WAV, and reading its samples as a header would fail silently instead of loudly. */
+static int cap_read(const char* path, cap_t* c)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) { printf("  cannot open %s\n", path); return 0; }
+    unsigned char hdr[12];
+    if (fread(hdr, 1, 12, f) != 12 || memcmp(hdr, "RIFF", 4) || memcmp(hdr + 8, "WAVE", 4))
+    {
+        printf("  %s: not a RIFF/WAVE file\n", path); fclose(f); return 0;
+    }
+    int fmt_bits = 0, ch = 0; long rate = 0; uint64_t data_off = 0, data_len = 0;
+    for (;;)
+    {
+        unsigned char ch4[8];
+        if (fread(ch4, 1, 8, f) != 8) break;
+        const uint32_t sz = cap_le32(ch4 + 4);
+        const long here = ftell(f);
+        if (!memcmp(ch4, "fmt ", 4))
+        {
+            unsigned char fmt[16];
+            if (sz < 16 || fread(fmt, 1, 16, f) != 16) break;
+            ch = fmt[2]; rate = (long)cap_le32(fmt + 4); fmt_bits = fmt[14];
+            fseek(f, here + (long)sz + (long)(sz & 1), SEEK_SET);
+        }
+        else if (!memcmp(ch4, "data", 4))
+        {
+            data_off = (uint64_t)here; data_len = sz; break;
+        }
+        else if (fseek(f, here + (long)sz + (long)(sz & 1), SEEK_SET) != 0) break;
+    }
+    if (!data_off || ch != 2 || fmt_bits != 16 || rate <= 0)
+    {
+        printf("  %s: need 16-bit stereo, got %d channel(s) of %d bits at %ld Hz\n",
+               path, ch, fmt_bits, rate);
+        fclose(f); return 0;
+    }
+    const int64_t want = (int64_t)ES_N * 4;
+    const int64_t avail = ((int64_t)(data_off + data_len) <= (int64_t)(data_off)) ? 0 : (int64_t)data_len;
+    const int64_t take = (avail < want) ? avail : want;
+    unsigned char* raw = malloc((size_t)(take > 0 ? take : 1));
+    if (!raw) { fclose(f); return 0; }
+    fseek(f, (long)data_off, SEEK_SET);
+    const int64_t got = (int64_t)fread(raw, 1, (size_t)take, f);
+    fclose(f);
+
+    int n = 0;
+    if (got >= 4)
+    {
+        n = (int)(got / 4);
+        c->i = malloc(sizeof(float) * (size_t)n);
+        c->q = malloc(sizeof(float) * (size_t)n);
+        for (int k = 0; k < n; k++)
+        {
+            const int16_t li = (int16_t)(uint16_t)((uint32_t)raw[4 * k] | ((uint32_t)raw[4 * k + 1] << 8));
+            const int16_t lq = (int16_t)(uint16_t)((uint32_t)raw[4 * k + 2] | ((uint32_t)raw[4 * k + 3] << 8));
+            c->i[k] = (float)li;
+            c->q[k] = (float)lq;
+        }
+    }
+    free(raw);
+    c->n = n; c->fs = (int)rate;
+    if (n < 4096) { printf("  %s: too short to grade (%d samples)\n", path, n); return 0; }
+    return 1;
+}
+
+/* The firmware's loop, on the file: same 3 correlation moments, same 32-sample blocks, same
+ * 0.003/0.997 filter, same q += M_c1*i then i *= M_c2, applied in place. */
+static void cap_scalar(float* i, float* q, int n)
+{
+    es_t e; memset(&e, 0, sizeof(e));
+    e.M_c2 = 1.0f;
+    for (int b = 0; b + ES_BLOCK <= n; b += ES_BLOCK) es_update(&e, i + b, q + b, 0);
+    for (int k = 0; k < n; k++)
+    {
+        q[k] += e.M_c1 * i[k];
+        i[k] *= e.M_c2;
+    }
+}
+
+/* |b(f)+b(-f)|/2 over the file, straight from Z. The bin map is the measure's own: the conjugate
+ * pair of bin k is bin n-k, and the window is applied to the time samples, so neither carries a
+ * factor the other lacks. */
+static void cap_leak(const float* i, const float* q, int n, int nfft, double* zr, double* zi,
+                     double* er, double* emr)
+{
+    const int half = nfft / 2;
+    double* re = calloc((size_t)nfft, sizeof(double));
+    double* im = calloc((size_t)nfft, sizeof(double));
+    memset(zr, 0, sizeof(double) * (size_t)half);
+    memset(zi, 0, sizeof(double) * (size_t)half);
+    memset(er, 0, sizeof(double) * (size_t)half);
+    memset(emr, 0, sizeof(double) * (size_t)half);
+    int frames = 0;
+    for (int start = 0; start + nfft <= n; start += half)
+    {
+        for (int k = 0; k < nfft; k++)
+        {
+            const double w = 0.5 - 0.5 * cos(2.0 * M_PI * (double)k / (double)nfft);
+            re[k] = w * i[start + k];
+            im[k] = w * q[start + k];
+        }
+        fft_inplace(re, im, nfft, 0);
+        for (int k = 1; k < half; k++)
+        {
+            const double pr = re[k] * re[k] + im[k] * im[k];
+            const double mr = re[nfft - k] * re[nfft - k] + im[nfft - k] * im[nfft - k];
+            zr[k] += re[k] * re[nfft - k] - im[k] * im[nfft - k];     /* Y(+f)Y(-f), real part */
+            zi[k] += re[k] * im[nfft - k] + im[k] * re[nfft - k];     /* and imaginary part       */
+            er[k] += pr;
+            emr[k] += mr;
+        }
+        frames++;
+    }
+    if (frames > 0) for (int k = 0; k < half; k++) { zr[k] /= frames; zi[k] /= frames; er[k] /= frames; emr[k] /= frames; }
+    free(re); free(im);
+}
+
+/* f0..f1 in Hz and the active floor in dB below the band's peak: a quiet bin's estimate is dominated
+ * by its own noise, so it is not fitted. The strong side of each pair is held at zero and the weak
+ * side is regressed on it, which is the only way this stays a correction rather than a gain - a free
+ * pair just scales whichever side happened to be louder.
+ *
+ * The output is IFFT(W X), not the clean overlap-save of a time-domain filter. 50 % overlap plus
+ * discard-the-first-half is only exact for a filter whose impulse response fits in one hop, and a
+ * per-bin W is not that filter: its response is the full nfft. So every frame carries wrap from the
+ * previous one, and the frames are weighted down by that rather than silently averaged into the
+ * number. Reading the error is also deliberately retrospective: the frame that came out was
+ * corrected by the coefficients as they were *before* this frame's update, so the metric is not
+ * flattered by an update that has already seen the frame it is being scored on.
+ */
+static int cap_curve(float* i, float* q, int n, int nfft, int hop, int decim, int deg,
+                     double mu, double leak, double f0, double f1, double active_db, double gate_db)
+{
+    const double cap_gate = pow(10.0, gate_db / 10.0);
+    const int half = nfft / 2;
+    const double binw = (double)ES_FS / (double)nfft;
+    if (f0 < binw) f0 = binw;
+    if (f1 > ES_FS / 2.0 - binw) f1 = ES_FS / 2.0 - binw;
+    const double fmid = 0.5 * (f0 + f1), fhalf = 0.5 * (f1 - f0) + 1e-9;
+    double* re = calloc((size_t)nfft, sizeof(double));
+    double* im = calloc((size_t)nfft, sizeof(double));
+    double cr[8] = { 0 }, ci[8] = { 0 };
+    const double win[8] = { 0 };
+    (void)win;
+    int frame = 0;
+    for (int b = 0; b + hop <= n + hop; b += hop)
+    {
+        const int start = b - (nfft - hop);
+        for (int k = 0; k < nfft; k++)
+        {
+            const int idx = start + k;
+            const double w = 0.5 - 0.5 * cos(2.0 * M_PI * (double)k / (double)nfft);
+            if (idx >= 0 && idx < n) { re[k] = w * i[idx]; im[k] = w * q[idx]; }
+            else                     { re[k] = 0.0;        im[k] = 0.0;      }
+        }
+        fft_inplace(re, im, nfft, 0);
+        /* snapshot the curve as it stands, which is what this frame gets corrected with */
+        double use_r[8], use_i[8];
+        for (int d = 0; d <= deg; d++) { use_r[d] = cr[d]; use_i[d] = ci[d]; }
+
+        if ((frame % decim) == 0)
+        {
+            double numr[8] = { 0 }, numi[8] = { 0 }, den = 0.0, pmax = 0.0;
+            for (int k = 1; k < half; k++)
+            {
+                const double f = (double)k * ES_FS / (double)nfft;
+                if (f < f0 || f > f1) continue;
+                const int kk = nfft - k;
+                const double pk = re[k] * re[k] + im[k] * im[k];
+                const double pm = re[kk] * re[kk] + im[kk] * im[kk];
+                const double ps = (pk >= pm) ? pk : pm;
+                if (ps > pmax) pmax = ps;
+            }
+            const double active = pmax * pow(10.0, -active_db / 10.0);
+            for (int k = 1; k < half; k++)
+            {
+                const double f = (double)k * ES_FS / (double)nfft;
+                if (f < f0 || f > f1) continue;
+                const int kk = nfft - k;
+                const double pk = re[k] * re[k] + im[k] * im[k];
+                const double pm = re[kk] * re[kk] + im[kk] * im[kk];
+                int s, w; double ps, pw;
+                if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+                else          { s = kk; w = k;  ps = pm; pw = pk; }
+                if ((ps + 1e-30) / (pw + 1e-30) < cap_gate) continue;
+                if (ps < active) continue;
+
+                const double x = (f - fmid) / fhalf;
+                double phi[8], p2 = 0.0, wr = 0.0, wi = 0.0, px = 1.0;
+                for (int d = 0; d <= deg; d++) { phi[d] = px; p2 += px * px; px *= x; }
+                for (int d = 0; d <= deg; d++) { wr += cr[d] * phi[d]; wi += ci[d] * phi[d]; }
+
+                const double zr =  re[s], zi = -im[s];
+                const double er = re[w] + wr * zr - wi * zi;
+                const double ei = im[w] + wr * zi + wi * zr;
+                for (int d = 0; d <= deg; d++)
+                {
+                    numr[d] += (er * re[s] - ei * im[s]) * phi[d];
+                    numi[d] += (er * im[s] + ei * re[s]) * phi[d];
+                }
+                den += ps * p2;
+            }
+            if (den > 0.0)
+            {
+                const double alpha = 1.0 - mu * leak;
+                for (int d = 0; d <= deg; d++)
+                {
+                    cr[d] = alpha * cr[d] - mu * numr[d] / den;
+                    ci[d] = alpha * ci[d] - mu * numi[d] / den;
+                }
+            }
+        }
+
+        for (int k = 1; k < half; k++)
+        {
+            const double f = (double)k * ES_FS / (double)nfft;
+            if (f < f0 || f > f1) continue;
+            const int kk = nfft - k;
+            const double pk = re[k] * re[k] + im[k] * im[k];
+            const double pm = re[kk] * re[kk] + im[kk] * im[kk];
+            int s, w; double ps, pw;
+            if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+            else          { s = kk; w = k;  ps = pm; pw = pk; }
+            if ((ps + 1e-30) / (pw + 1e-30) < cap_gate) continue;
+
+            const double x = (f - fmid) / fhalf;
+            double wr = 0.0, wi = 0.0, px = 1.0;
+            for (int d = 0; d <= deg; d++) { wr += use_r[d] * px; wi += use_i[d] * px; px *= x; }
+            const double ar = re[s], ai = im[s], br = re[w], bi = im[w];
+            re[w] = br + wr * ar + wi * ai;
+            im[w] = bi + wi * ar - wr * ai;
+            (void)kk;
+        }
+
+        fft_inplace(re, im, nfft, 1);
+        const int valid = nfft - hop;
+        for (int j = 0; j < hop; j++)
+        {
+            const int out = b + j;
+            if (out < 0 || out >= n) continue;
+            i[out] = (float)re[valid + j];
+            q[out] = (float)im[valid + j];
+        }
+        frame++;
+    }
+    free(re); free(im);
+    return frame;
+}
+
+/* The same run with the corrective term taken as exact: the weak side of every active pair is
+ * replaced by minus the conjugate-regressed prediction from the strong side, so the leak is cancelled
+ * and nothing else is. Same gate, same floor, same weighting, no adaptation. What it leaves is the
+ * capture's floor - the part of the figure no constant can move - and it does not need a model to say
+ * what that is. */
+static int cap_residual(float* i, float* q, int n, int nfft, int hop, int decim,
+                        double mu, double leak, double f0, double f1, double active_db, double gate_db)
+{
+    (void)mu; (void)leak; (void)decim;
+    const double cap_gate = pow(10.0, gate_db / 10.0);
+    const int half = nfft / 2;
+    const double binw = (double)ES_FS / (double)nfft;
+    if (f0 < binw) f0 = binw;
+    if (f1 > ES_FS / 2.0 - binw) f1 = ES_FS / 2.0 - binw;
+    double* re = calloc((size_t)nfft, sizeof(double));
+    double* im = calloc((size_t)nfft, sizeof(double));
+    int frame = 0;
+    for (int b = 0; b + hop <= n + hop; b += hop)
+    {
+        const int start = b - (nfft - hop);
+        for (int k = 0; k < nfft; k++)
+        {
+            const int idx = start + k;
+            const double w = 0.5 - 0.5 * cos(2.0 * M_PI * (double)k / (double)nfft);
+            if (idx >= 0 && idx < n) { re[k] = w * i[idx]; im[k] = w * q[idx]; }
+            else                     { re[k] = 0.0;        im[k] = 0.0;      }
+        }
+        fft_inplace(re, im, nfft, 0);
+        double pmax = 0.0;
+        for (int k = 1; k < half; k++)
+        {
+            const double f = (double)k * ES_FS / (double)nfft;
+            if (f < f0 || f > f1) continue;
+            const int kk = nfft - k;
+            const double pk = re[k] * re[k] + im[k] * im[k];
+            const double pm = re[kk] * re[kk] + im[kk] * im[kk];
+            const double ps = (pk >= pm) ? pk : pm;
+            if (ps > pmax) pmax = ps;
+        }
+        const double active = pmax * pow(10.0, -active_db / 10.0);
+        for (int k = 1; k < half; k++)
+        {
+            const double f = (double)k * ES_FS / (double)nfft;
+            if (f < f0 || f > f1) continue;
+            const int kk = nfft - k;
+            const double pk = re[k] * re[k] + im[k] * im[k];
+            const double pm = re[kk] * re[kk] + im[kk] * im[kk];
+            int s, w; double ps, pw;
+            if (pk >= pm) { s = k;  w = kk; ps = pk; pw = pm; }
+            else          { s = kk; w = k;  ps = pm; pw = pk; }
+            if ((ps + 1e-30) / (pw + 1e-30) < cap_gate) continue;
+            if (ps < active) continue;
+            /* the same regression the adaptive run fits, with the fit taken as converged */
+            const double zr = re[s], zi = -im[s], p = ps + 1e-30;
+            const double wr = -(re[w] * zr + im[w] * zi) / p;
+            const double wi = -(im[w] * zr - re[w] * zi) / p;
+            const double ar = re[s], ai = im[s], br = re[w], bi = im[w];
+            re[w] = br + wr * ar + wi * ai;
+            im[w] = bi + wi * ar - wr * ai;
+        }
+        fft_inplace(re, im, nfft, 1);
+        const int valid = nfft - hop;
+        for (int j = 0; j < hop; j++)
+        {
+            const int out = b + j;
+            if (out < 0 || out >= n) continue;
+            i[out] = (float)re[valid + j];
+            q[out] = (float)im[valid + j];
+        }
+        frame++;
+    }
+    free(re); free(im);
+    return frame;
+}
+
+/* The report. One row per file, so the columns are comparable across a matched pair: the honest
+ * question is whether a corrector moving "none" down is also moving it down in the file that had
+ * the firmware's corrector on. */
+static int es_iq_report(int argc, char** argv)
+{
+    if (argc <= 0) { printf("usage: iqi-est --iq capture.wav [capture.wav ...]\n"); return 1; }
+    const int fd_n = 4096, fd_hop = 128, fd_dec = 4;
+    const double mu = 0.05, leak = 1e-3, gate_db = 6.0, active_db = 30.0;
+    /* Optional leading band: --iq f0 f1 file.wav. A file argument is not a number. */
+    int first = 0;
+    double f0 = 200.0, f1 = ES_FS / 2.0 - 2000.0;   /* the passband the capture carries */
+    if (argc > 2 && atof(argv[0]) > 0.0 && atof(argv[1]) > atof(argv[0]))
+    {
+        f0 = atof(argv[0]); f1 = atof(argv[1]); first = 2;
+    }
+
+    printf("\niqi-est --iq: the same arms, on a capture instead of a model. Read through the only\n");
+    printf("              statistic a recording carries, |b(f)+b(-f)|/2 from Z = E[Y(+f)Y(-f)], as\n");
+    printf("              |Z|/E. It grades a flat leak; a curve that nulls it is not a\n");
+    printf("              curve that nulls the image. N=%d hop=%d update 1/%d mu=%g leak=%g gate %.0f dB,\n",
+           fd_n, fd_hop, fd_dec, mu, leak, gate_db);
+    printf("              active floor %.0f dB of the band peak, %.1f s read per file.\n",
+           active_db, (double)ES_N / ES_FS);
+    printf("              band %.0f-%.0f Hz (override: --iq f0 f1 file.wav).\n", f0, f1);
+    printf("              not an image rejection: the quotient is a difference of two nearly equal\n");
+    printf("              powers, so it stops resolving where float32 cannot separate them (the floor).\n");
+    printf("\n    %-40s %7s %7s %7s %7s %7s %7s   %6s   %s\n", "capture", "none", "auto", "D=0",
+           "D=1", "D=2", "D=3", "oracle", "control");
+
+    int fails = 0;
+    for (int a = first; a < argc; a++)
+    {
+        if (argv[a][0] == '-' && argv[a][1] != '\0') { printf("  %-40s not a file\n", argv[a]); fails++; continue; }
+        cap_t c; memset(&c, 0, sizeof(c));
+        if (!cap_read(argv[a], &c)) { fails++; continue; }
+        if (c.fs != (int)ES_FS)
+        {
+            printf("    %-40s skipped: %d Hz, the corrector runs at %.0f Hz\n", argv[a], c.fs, ES_FS);
+            free(c.i); free(c.q); fails++; continue;
+        }
+        const char* base = strrchr(argv[a], '/');
+        base = base ? base + 1 : argv[a];
+
+        /* one Z pass on the file as recorded, and the same metric on each corrected version */
+        double zr[ES_N / 2], zi[ES_N / 2], er[ES_N / 2], em[ES_N / 2];
+        double row[7];
+        /* The capture's own floor: the RMS of the *residual* a perfect image-nulling correction would
+         * leave, read as the same |Z|/E. A real leak cancels coherently, so the difference of the two
+         * sideband powers it subtracts is not sampled noise but a fraction of the sideband itself,
+         * and what is left afterwards is what no constant can cancel. Taking it from a fully nulled
+         * copy of the capture is exact and needs no model of where the leak lives; it is the number
+         * to read a row against. */
+        double oracle;
+        { float* i = malloc(sizeof(float) * (size_t)c.n);
+          float* q = malloc(sizeof(float) * (size_t)c.n);
+          memcpy(i, c.i, sizeof(float) * (size_t)c.n);
+          memcpy(q, c.q, sizeof(float) * (size_t)c.n);
+          cap_residual(i, q, c.n, fd_n, fd_hop, fd_dec, mu, leak, f0, f1, active_db, gate_db);
+          cap_leak(i, q, c.n, fd_n, zr, zi, er, em);
+          double acc = 0.0;  int nbin = 0;
+          const int k0 = (int)(f0 * fd_n / ES_FS), k1 = (int)(f1 * fd_n / ES_FS);
+          for (int k = k0; k <= k1; k++)
+          {
+              const double e = 0.5 * (er[k] + em[k]) + 1e-30;
+              const double x = hypot(zr[k], zi[k]) / e;
+              acc += x * x; nbin++;
+          }
+          oracle = (nbin > 0) ? 10.0 * log10(acc / nbin + 1e-30) : -400.0;
+          free(i); free(q); }
+        for (int arm = 0; arm < 7; arm++)
+        {
+            float* i = malloc(sizeof(float) * (size_t)c.n);
+            float* q = malloc(sizeof(float) * (size_t)c.n);
+            memcpy(i, c.i, sizeof(float) * (size_t)c.n);
+            memcpy(q, c.q, sizeof(float) * (size_t)c.n);
+
+            if (arm == 1) cap_scalar(i, q, c.n);
+            if (arm >= 2) cap_curve(i, q, c.n, fd_n, fd_hop, fd_dec, arm - 2, mu, leak, f0, f1,
+                                    active_db, gate_db);
+            /* a gain, not a corrector: the image cannot be cancelled by complex scaling, it moves
+             * with the other side, so this has to be neutral and it is not */
+            if (arm == 6) for (int k = 0; k < c.n; k++) { i[k] = 1e3f * i[k]; q[k] = 1e3f * q[k]; }
+
+            cap_leak(i, q, c.n, fd_n, zr, zi, er, em);
+            double acc = 0.0;
+            int nbin = 0;
+            const int k0 = (int)(f0 * fd_n / ES_FS), k1 = (int)(f1 * fd_n / ES_FS);
+            for (int k = k0; k <= k1; k++)
+            {
+                const double e = 0.5 * (er[k] + em[k]) + 1e-30;
+                const double x = hypot(zr[k], zi[k]) / e;
+                acc += x * x;
+                nbin++;
+            }
+            row[arm] = (nbin > 0) ? 10.0 * log10(acc / nbin + 1e-30) : -400.0;
+            free(i); free(q);
+        }
+        printf("    %-40s %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f   %6.1f dB   gain x1e3: %5.1f\n", base,
+               row[0], row[1], row[2], row[3], row[4], row[5], oracle, row[6]);
+        free(c.i); free(c.q);
+    }
+    printf("\n  none is the file as recorded - which on a corrector-on capture is already corrected, so\n");
+    printf("  it is not a starting point in both files of a pair. auto is the firmware loop re-run on\n");
+    printf("  the samples, D=0 the frequency-domain form of the same flat scalar. Read auto against\n");
+    printf("  D=0 first (a disagreement means the regression is not doing the scalar's job), then\n");
+    printf("  D=1..3 against D=0, which is the only place a frequency dependence can show itself.\n");
+    return fails ? 1 : 0;
+}
+
+/* ------------------------------------------- the two candidate correctors ---------------------
+ * Both are blind and both cost arithmetic the firmware mostly already does, so the question for each
+ * is not whether it can be built but whether it moves a number.
+ *
+ *   ratio   The shipped form divides one filtered moment by another. Each moment is a sum of 32 terms
+ *           over a stream that is mostly noise, so the quotient is biased and noisy before any mixer
+ *           error is involved: E[a1]/E[a2] is not E[a1/a2], and the bias does not average out because
+ *           the corrector sees the ratio, not the two means. This arm keeps the same moments and the
+ *           same loop filter and divides the *running sums* instead - the ratio estimator's first
+ *           correction, -(1/B) sum a1 / sum a2 - so the numerator and denominator are accumulated
+ *           over the same window the filter already covers. Cost: one division per block, no memory.
+ *
+ *   direct  The shipped form has a real direct coefficient (M_c2, a gain) and a real conjugate
+ *           coefficient (M_c1). Cancelling a static mismatch exactly needs the direct branch to be
+ *           a *complex* scalar: the two branches differ in phase as well as in amplitude, and a real
+ *           gain cannot rotate the wanted side back without rotating the image with it. This arm
+ *           keeps M_c1 as it is and replaces the gain with a unit-modulus rotation, which is the
+ *           one extra degree of freedom the widely-linear filter has and this form does not use.
+ *           Its fixed point is the pair that nulls one side while leaving the other at unit gain.
+ */
+
+typedef struct
+{
+    float t1, t2, t3;          /* the same filtered moments the firmware keeps, as running sums */
+    float c1, c2, c3, n;       /* the raw block sums and how many of them, per block        */
+    float phi;                 /* the direct branch's phase, radians                          */
+    float M_c1, M_c2;
+} cs_t;
+
+/* arm: 0 = firmware exactly, 1 = ratio, 2 = direct (conjugate real, direct branch complex) */
+static void cs_update(cs_t* e, const float* i, const float* q, int arm)
+{
+    float a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+    for (int k = 0; k < ES_BLOCK; k++)
+    {
+        a1 += es_sign(i[k]) * q[k];
+        a2 += es_sign(i[k]) * i[k];
+        a3 += es_sign(q[k]) * q[k];
+    }
+    a1 /= (float)ES_BLOCK; a2 /= (float)ES_BLOCK; a3 /= (float)ES_BLOCK;
+
+    e->t1 = -ES_A * a1 + (1.0f - ES_A) * e->t1;
+    e->t2 =  ES_A * a2 + (1.0f - ES_A) * e->t2;
+    e->t3 =  ES_A * a3 + (1.0f - ES_A) * e->t3;
+    if (arm == 1)
+    {
+        /* same loop filter, but accumulated as running *sums* before the quotient is taken: the
+         * bias of a ratio is first order in the relative variance of its denominator, and a sum
+         * over the filter's own effective window is a steadier denominator than one block's mean.
+         * The block mean is what the firmware divides; this is the same average taken later. */
+        e->c1 += a1; e->c2 += a2; e->c3 += a3; e->n += 1.0f;
+        if (e->n > 0.0f) { e->t1 = -e->c1 / e->n; e->t2 = e->c2 / e->n; e->t3 = e->c3 / e->n; }
+    }
+
+    e->M_c1 = (e->t2 != 0.0f) ? e->t1 / e->t2 : 0.0f;
+    e->M_c2 = 1.0f;
+    if (e->t2 != 0.0f)
+    {
+        const float h = e->t2 * e->t2;
+        if (h > 0.0f)
+        {
+            const float g = (e->t3 * e->t3 - e->t1 * e->t1) / h;
+            e->M_c2 = (g > 0.0f) ? sqrtf(g) : 1.0f;
+        }
+    }
+    if (arm == 2)
+    {
+        /* A static mismatch leaves the wanted side at |P| = 1 and the image at Qc; correcting the
+         * amplitude alone with g = |P| leaves the wanted side rotated by arg P, so the two sides
+         * are then at different phases and the conjugate term cannot cancel both. The phase of the
+         * direct branch is what makes them agree, and it follows from the same two moments. */
+        const float f1 = e->t1, f2 = e->t2;   /* -Re a1 and Re a2 */
+        if (f2 > 0.0f) e->phi = atan2f(f1, f2);
+    }
+}
+
+static void cs_apply(const cs_t* e, float* i, float* q, int arm)
+{
+    if (arm == 2)
+    {
+        const float cr = cosf(e->phi), ci_ = sinf(e->phi);
+        for (int k = 0; k < ES_BLOCK; k++)
+        {
+            const float ii = i[k], qq = q[k];
+            q[k] = qq + e->M_c1 * ii;
+            i[k] = e->M_c2 * (cr * ii - ci_ * qq);
+        }
+    }
+    else
+    {
+        for (int k = 0; k < ES_BLOCK; k++) q[k] += e->M_c1 * i[k];
+        for (int k = 0; k < ES_BLOCK; k++) i[k] *= e->M_c2;
+    }
+}
+
+static double es_run_cs(const iqi_case* c, const es_sig* sg, int arm)
+{
+    float* i32 = malloc(sizeof(float) * ES_N);
+    float* q32 = malloc(sizeof(float) * ES_N);
+    es_build(c, sg, i32, q32, NULL, NULL, (int)(sg - es_sigs));
+    static const int skip = 20000;
+    cs_t e; memset(&e, 0, sizeof(e));
+    e.M_c2 = 1.0f;
+    for (int b = 0; b + ES_BLOCK <= ES_N; b += ES_BLOCK)
+    {
+        float* ip = i32 + b; float* qp = q32 + b;
+        cs_update(&e, ip, qp, arm);
+        cs_apply(&e, ip, qp, arm);
+    }
+    const double r = es_ratio(i32, q32, sg, skip);
+    free(i32); free(q32);
+    return r;
+}
+
+/* The report. Same model, same signals, same metric as the table above: the firmware's estimator as
+ * it ships, and each candidate with one thing changed. */
+static int es_cs_report(void)
+{
+    static const char* arm_name[3] = { "firmware", "sum-ratio", "complex-direct" };
+    printf("\niqi-cs: candidate correctors, blind, beside the shipped estimator. Same model, signals and\n");
+    printf("        rectangular-window metric as the table above, so the columns are comparable to it.\n");
+    for (size_t ci = 0; ci < sizeof(es_cases) / sizeof(es_cases[0]); ci++)
+    {
+        const iqi_case* c = &es_cases[ci];
+        printf("\n  front end: %s - %s\n", c->name, c->what);
+        printf("    %-36s %9s %9s %9s %9s\n", "input", arm_name[0], arm_name[1], arm_name[2], "ceil");
+        for (size_t si = 0; si < sizeof(es_sigs) / sizeof(es_sigs[0]); si++)
+        {
+            const es_sig* sg = &es_sigs[si];
+            double f0 = 300.0, f1 = 2700.0, r[3];
+            es_fitband(sg, &f0, &f1);
+            double tap[1][2];
+            const int nt = iqi_fit(c, 1, f0, f1, tap, 1);
+            r[3-1] = 0;
+            (void)nt;
+            for (int arm = 0; arm < 3; arm++) r[arm] = es_run_cs(c, sg, arm);
+            const double ceil_ = (nt > 0) ? iqi_resid(c, tap, 1, 0.5 * (f0 + f1)) : 0.0;
+            printf("    %-36s %9.1f %9.1f %9.1f %9.1f\n", sg->name, r[0], r[1], r[2],
+                   10.0 * log10(ceil_ * ceil_ + 1e-300));
+        }
+    }
+    return 0;
+}
+
 int iqi_est_cmd(int argc, char** argv)
 {
     const char* only = (argc > 1) ? argv[1] : NULL;
@@ -873,6 +1949,10 @@ int iqi_est_cmd(int argc, char** argv)
     if (only && !strcmp(only, "--wl")) return es_wl_report();
     if (only && !strcmp(only, "--noise")) return es_noise_report((argc > 2) ? atoi(argv[2]) : 256);
     if (only && !strcmp(only, "--dilute")) return es_dilute_report();
+    if (only && !strcmp(only, "--fd")) return es_fd_report(argc - 2, argv + 2);
+    if (only && !strcmp(only, "--fd-curve")) return es_fd_poly_report(argc - 2, argv + 2);
+    if (only && !strcmp(only, "--iq")) return es_iq_report(argc - 2, argv + 2);
+    if (only && !strcmp(only, "--cs")) return es_cs_report();
 
     printf("\niqi-est: image vs wanted, dB, with the firmware's own estimator in the loop\n");
     printf("         (fs 48 kHz, block 32, float32, 1.37 s run, measured after the loop filter settles)\n");

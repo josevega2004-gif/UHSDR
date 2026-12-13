@@ -283,6 +283,22 @@ iqi-noise: digi_bench
 iqi-dilute: digi_bench
 	@./digi_bench iqi-est --dilute
 
+# two correctors cheaper than the widely-linear proposal, on the same model and metric: the shipped
+# estimator's quotient taken as a ratio of running sums instead of of two filtered means, and the
+# shipped conjugate tap with a complex direct branch instead of a real gain
+iqi-cs: digi_bench
+	@./digi_bench iqi-est --cs
+
+# the proposed frequency-domain per-bin blind corrector, with the gradient, step, leak and
+# one-sidedness gate corrected, beside the scalar it is meant to replace
+iqi-fd: digi_bench
+	@./digi_bench iqi-est --fd
+
+# the same regression with W(f) constrained to a low-order curve: D=0 is one complex coefficient,
+# i.e. the scalar's own frequency-flat form, and D>0 is the proposal's polynomial option
+iqi-fd-curve: digi_bench
+	@./digi_bench iqi-est --fd-curve
+
 # the same questions, asked of a recording instead of a model. iqwav.py is the one implementation of
 # the statistic - two scratch scripts got the conjugate wrong and returned a plausible -50 dB, so the
 # self-test runs four mismatches of known size and shape through the code that reads a WAV, including
@@ -312,6 +328,15 @@ iqwav-pair:
 iqwav-segments:
 	@test -n "$(FILE)" || { echo "usage: make -C support/digi iqwav-segments FILE=capture.wav"; exit 1; }
 	@python3 iqwav.py --segments $(FILE)
+
+# the correctors, run on a real capture instead of on the model: the firmware's scalar and the
+# frequency-domain curve (D=0..3) beside the recording and beside the floor that float32 puts under
+# the power ratio. It grades a flat leak through |Z|/E - a curve that nulls that is not a curve that
+# nulls the image - so read it as "did these arms move the file", not as "this is the rejection".
+# Optional band: make -C support/digi iqi-iq FILES='a.wav b.wav' BAND='300 2700'
+iqi-iq: digi_bench
+	@test -n "$(FILES)" || { echo "usage: make -C support/digi iqi-iq FILES='capture.wav ...' [BAND='f0 f1']"; exit 1; }
+	@./digi_bench iqi-est --iq $(BAND) $(FILES)
 
 # a carrier sweep: b/a* at each offset, the leak at +f and -f measured on its own rather than as an
 # average of the pair, and what a conjugate-branch filter of K taps would leave when it is scored on
