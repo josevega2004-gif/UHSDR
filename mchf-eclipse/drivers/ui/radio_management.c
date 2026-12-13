@@ -1845,7 +1845,23 @@ void RadioManagement_HandleRxIQSignalCodecGain()
     }
     else if(!ads.adc_quarter_clip)      // no clipping occurred
     {
-        if(rfg_timer >= AUTO_RFG_INCREASE_TIMER)        // has it been long enough since the last increase?
+        // AM gets a slower release than the other modes.  A CB channel is speech next to speech:
+        // a strong neighbour keys and unkeys, and at the stock release (one step every 5 calls,
+        // about 200 ms, 7.5 dB/s) the gain crawls back over roughly 1.6 s after every syllable, so
+        // the noise floor is up and the audio stays hollow for as long as anyone is talking.  The
+        // attack is left fast, because its job is to stop the ADC clipping and a slow attack would
+        // spend that time clipping.  SSB and CW are left at the stock timing: their operators
+        // expect the AGC to follow the signal, and the slow ride that helps on AM would feel
+        // like a fault there.
+        // AM only - NOT SAM.  An earlier draft of this line named SAM too, on the reasoning that both
+        // are amplitude modes; but SAM is carrier-locked and its PLL rides on the gain, so a release
+        // ten times slower than stock leaves a fading or weak carrier behind the noise floor and
+        // buries the signal instead of recovering it.  SAM keeps the stock timing.
+        const uint16_t release_timer = (ts.dmod_mode == DEMOD_AM)
+                ? AUTO_RFG_INCREASE_TIMER_AM
+                : AUTO_RFG_INCREASE_TIMER;
+
+        if(rfg_timer >= release_timer)        // has it been long enough since the last increase?
         {
             auto_rfg += 0.5;    // increase gain by one step, 1.5dB (it is multiplied by 2, above)
             rfg_timer = 0;  // reset the timer to prevent this from executing too often

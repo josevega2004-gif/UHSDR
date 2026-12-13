@@ -119,6 +119,43 @@
 // switch is for hearing that difference on one radio, and for a mode where equal delay matters.
 // #define CONVOLUTION_LINEAR_PHASE
 //
+// The light SSB sideband filter: the same seam and the same job as USE_CONVOLUTION, by a 50 % overlap-
+// add of Blackman-windowed transforms with a rectangular band mask - no partition history, no minimum-
+// phase design, no time-domain FIR.  It replaces the two 199-tap Hilbert FIRs in USB/LSB/CW and leaves
+// every other mode alone - the same modes and the same seam as the convolution filter, so the two never
+// both run and a build may have both compiled in.
+//
+// Measured, with the audio interrupt's real 32-sample slices: the rejected sideband sits at -136 to
+// -142 dB across the 1.8/2.4/2.7/3.0 kHz paths and the passband reconstructs to 2.6e-07..3.4e-07, which
+// is float32's own floor.  That beats the Hilbert pair (-75 dB) and the partitioned convolution
+// (-110 dB) on image rejection while being the cheaper of the three: one transform pair per 256
+// samples, no tap history, no minimum-phase design.
+//
+// Two properties to know when choosing a filter path.  The band edges are quantised to the transform's
+// bins - 23.4 Hz at 12 kHz, 5.9 at 48 - so the edges land on a bin boundary rather than exactly where
+// the path asks: a 300 Hz CW path measures 0..305 Hz.  That blunts the skirt rather than the passband,
+// and less than it sounds: the 300 Hz path is 0 dB at its centre, +1.9 dB at +250 Hz and -72 dB at
+// +500 Hz.  A tone that falls between two bins is a different matter: it is spread across the mask edge
+// by the transform itself and reads poorly, which is a property of any FFT of this length.  The seam
+// answers 288 samples behind its input, i.e. 24 ms at 12 kHz, against 8.25 ms for the Hilbert pair and
+// 11-15 for the convolution; that is the delay of a whole SSB filter as the operator hears it.
+// See audio_wola.h for the three numbers the design is built on.
+#define USE_WOLA_FILTER
+
+// The transform WOLA uses, in complex points.  This is the one dial between cost and edge resolution:
+// the arithmetic per sample is proportional to log2(size), while the bin width is rate/size, so halving
+// it roughly halves the work and doubles the granularity.  At 12 kHz, 512 gives 23.4 Hz bins and 256
+// gives 46.9.
+//
+// Measured across every filter path, a bin-centred tone in the passband: 512 and 256 are
+// indistinguishable for SSB1.4k..10k (-133 to -152 dB either way), because those bands are 30 to 215
+// bins wide.  The narrow CW paths are where it shows, and only in the *transition*: on the 300 Hz
+// path, a tone at +350 Hz is -17.1 dB at 512 and -4.5 dB at 256, while rejection further out stays
+// usable (-68.7/-55.7 at +500 Hz, -95.4/-81.2 at +1 kHz).  Halve the size if the processor needs it,
+// not for the sideband rejection.
+//#define WOLA_FFT_SIZE 512
+//#define WOLA_PAIRS   6
+
 // CONVOLUTION_MEASURE: what the filter costs on real hardware, in DWT cycles and stack pointer values,
 // printed on the debug overlay and readable as globals.  It answers the three questions that decide
 // whether USE_CONVOLUTION can stop being a build option: how much audio a filter change eats (the
@@ -128,6 +165,15 @@
 // on and ship with it off.  See support/digi/README.md, "The measurement build", for the thresholds and
 // for what to write down.
 // #define CONVOLUTION_MEASURE
+
+// WOLA_MEASURE: the same questions asked of the WOLA filter - DWT cycles for the interrupt's two
+// ends, for the worker's inverse transform, and for designing a mask.  A separate switch so that a
+// measurement build does not grow the other filter, and so that both sets of numbers can be taken on
+// one radio and compared rather than argued about.  Read them from the debug overlay or as globals:
+// wola_meas_isrin_cyc_max, wola_meas_isrout_cyc_max, wola_meas_worker_cyc_max (the peak of a pass),
+// wola_meas_worker_cyc_last (the most recent one) and wola_meas_design_cyc_max.  Costs one clock read
+// per call, so measure with it on and ship with it off.
+// #define WOLA_MEASURE
 
 // old LMS noise reduction
 // will probably never used any more

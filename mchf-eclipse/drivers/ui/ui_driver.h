@@ -298,6 +298,7 @@ void UiAction_ChangeBandUpOrDown(void);
 void UiAction_ChangeDigitalMode(void);
 void UiAction_ChangeDynamicTuning(void);
 void UiAction_ChangeDebugInfoDisplay(void);
+void UiAction_CycleDebugInfoDisplay(void);
 void UiAction_ChangeRfModPresence(void);
 void UiAction_ChangeVhfUhfModPresence(void);
 void UiAction_ChangeFrequencyByTouch(void);

@@ -1002,12 +1002,19 @@ static void how_late_the_audio_is(void)
             continue;
         }
         const double total_ms = tone_onset_ms(p, paths[k].offset);
-        const double taps_ms = total_ms - delay_decimated_ms;
-        const double linear_ms = (cbs.nc - 1) / 2.0 * 1000.0 / RATE;
+        // The buffering this particular path waits for, not the one section 2 measured: since the
+        // narrow paths are given a shorter block than the wide ones, the two no longer agree, and
+        // subtracting the decimated path's figure from the CW path's reading reported the CW taps as
+        // -4.1 ms - which is what a stale constant looks like when the thing it describes changed.
+        // It is cbs.size samples at the rate this path carries, which is exact rather than measured.
+        const double buffer_ms = 1000.0 * (double) cbs.size / (double) RATE;
+        const int taps = cbs.nc;
+        const double taps_ms = total_ms - buffer_ms;
+        const double linear_ms = (taps - 1) / 2.0 * 1000.0 / RATE;
 
         printf("     %s: %5.1f ms = %.1f of buffering + %.1f in the taps, which are %d long and would\n"
                "        cost %.1f in linear phase.  The Hilbert pair in use: %.2f ms\n",
-               paths[k].name, total_ms, delay_decimated_ms, taps_ms, cbs.nc, linear_ms, hilbert_ms);
+               paths[k].name, total_ms, buffer_ms, taps_ms, taps, linear_ms, hilbert_ms);
 
 #ifndef CONVOLUTION_LINEAR_PHASE
         if (!(total_ms >= 0.0 && taps_ms < 0.5 * linear_ms))
@@ -1041,6 +1048,92 @@ static void how_late_the_audio_is(void)
 // memory to work in.  Either one left where it was comes out of the loudspeaker when the next filter
 // starts: the last syllable of the old filter, or the design's arithmetic, through the new masks.  No
 // measurement above can see that, because every one of them lets the filter settle first.
+// ---------------------------------------------------------------- how much the delay varies
+//
+// Section 9 measures one tone in each band, which says how late the audio is but not whether it is
+// *equally* late everywhere.  Minimum phase buys its short delay by making the delay depend on
+// frequency: it is least in the middle of the passband and rises towards the edges, where the group
+// delay of a steep transition lives.  That is the one property a listener can hear as the band edge
+// smearing, and the number that decides whether an equaliser is worth designing is how far it moves
+// across the band a signal actually occupies.
+//
+// Linear phase would be flat, so this prints the same measurement with the taps the designer makes,
+// from the same response length, which is what a flat delay costs.
+// The bands this section measures include the widest SSB paths, which find_path() deliberately
+// excludes (it returns only the paths the filter already takes over, to hold conformance to a set).
+// Here the question is how the response behaves on a path the radio has, whatever designs its IQ
+// filter, so this finds it without that restriction.
+static const FilterPathDescriptor* find_band(int filter_id, int offset)
+{
+    for (int id = 1; id < AUDIO_FILTER_PATH_NUM; id++)
+    {
+        const FilterPathDescriptor* p = &FilterPathInfo[id];
+        if (p->id == filter_id && p->offset == offset
+            && (p->mode & ((1 << FILTER_MODE_SSB) | (1 << FILTER_MODE_CW))) != 0)
+        {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static void group_delay_across_the_band(void)
+{
+    printf("\n9b. the delay across each band: is it the same at the edge as in the middle?\n");
+    int skipped = 0;
+
+    const struct { int filter_id; int offset; double centre, half; const char* name; } bands[] = {
+        { AUDIO_500HZ,   750, 750.0, 200.0, "500 Hz CW path at 750 Hz" },
+        { AUDIO_2P1KHZ, 1050, 1050.0, 950.0, "2.1 kHz SSB path (narrowest LPF)" },
+        { AUDIO_2P7KHZ, 1350, 1350.0, 1250.0, "2.7 kHz SSB path" },
+        { AUDIO_3P4KHZ, 1700, 1700.0, 1600.0, "3.4 kHz SSB path (widest at 12 kHz)" },
+        { AUDIO_4P8KHZ, 2400, 2400.0, 2300.0, "4.8 kHz SSB path (widest at 12 kHz)" },
+        { AUDIO_5P0KHZ, 0, 2500.0, 2400.0, "5.0 kHz SSB path (24 kHz rate)" },
+    };
+
+    for (unsigned b = 0; b < sizeof bands / sizeof bands[0]; b++)
+    {
+        const FilterPathDescriptor* p = find_band(bands[b].filter_id, bands[b].offset);
+        if (p == NULL)
+        {
+            // find_path() only returns the paths the filter takes over (i_rx_new_coeffs, SSB or CW).
+            // The widest SSB paths are designed from their own coefficient sets and are outside that
+            // set, so they are named here and skipped out loud rather than left to look like a pass.
+            printf("     %s: not measured, it is not a path find_path() returns (own coefficient set)\n",
+                   bands[b].name);
+            skipped++;
+            continue;
+        }
+        // five points from the middle outwards: the centre, then 50, 80, 95 and 99 % of the way to
+        // the edge the operator tunes against
+        static const double frac[5] = { 0.0, 0.5, 0.8, 0.95, 0.99 };
+        double ms[5];
+        printf("     %s (tone offset from the path's centre):\n", bands[b].name);
+        for (int k = 0; k < 5; k++)
+        {
+            const double f = bands[b].centre + frac[k] * bands[b].half;
+            ms[k] = tone_onset_ms(p, f);
+        }
+        printf("       ");
+        for (int k = 0; k < 5; k++)
+        {
+            printf("%5.0f%%:%6.2f ms  ", frac[k] * 100.0, ms[k]);
+        }
+        double lo = 1e30, hi = -1e30;
+        for (int k = 0; k < 5; k++)
+        {
+            if (ms[k] >= 0.0 && ms[k] < lo) lo = ms[k];
+            if (ms[k] > hi) hi = ms[k];
+        }
+        printf("\n       spread %.2f ms from the middle to 99%% of the edge\n", hi - lo);
+    }
+    conv_path_reset(RATE, 0);
+
+    char detail[120];
+    snprintf(detail, sizeof detail, "%d of the named bands were skipped, see above", skipped);
+    check("the delay across a band is reported for every band named here", skipped == 0, detail);
+}
+
 static void a_filter_change_is_silent(void)
 {
     printf("\n10. a filter change leaves nothing behind in the pipeline\n");
@@ -1465,6 +1558,7 @@ int main(int argc, char** argv)
     response_shape();
     every_filter_path();
     how_late_the_audio_is();
+    group_delay_across_the_band();
     a_filter_change_is_silent();
     the_low_edge_of_the_band();
     a_design_is_not_interrupted();

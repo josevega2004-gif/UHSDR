@@ -2403,6 +2403,99 @@ tune out, and the options if it matters are to raise the edge with the rate (whi
 SSB), to keep the geometry on the decimated paths only, or to put a DC blocker in front of the filter and
 drop the edge.
 
+#### Two geometries in one image: the narrow paths get a short block
+
+The geometry is a latency/selectivity trade and SSB and CW want opposite ends of it, so it was a
+build-time choice for the whole image and comparing the three meant flashing three radios. It is now a
+property of the filter path: a path whose band clears the low edge gets `FFT_CONVOLUTION_SIZE / 4`
+(a 64-point transform, 32-sample blocks, 256 taps) and every other path keeps
+`FFT_CONVOLUTION_SIZE / 2` (128-sample blocks, 1024 taps). `CONVOLUTION_CW_BLOCK_DIVISOR` sets the
+divisor and 1 turns the second geometry off, which is the image this file described before.
+
+Measured on this bench, time from a tone being switched on to half level (probe section 9), and the
+skirt (section 7):
+
+| | delay, SSB 2.7 kHz | delay, CW 500 Hz | skirt | taps |
+|---|---|---|---|---|
+| geometry 64 | 2.9 ms | 5.9 ms | 144 Hz | 256 |
+| geometry 128 | 5.7 ms | 9.2 ms | 71 Hz | 512 |
+| geometry 256 | 11.0 ms | 15.0 ms | 34 Hz | 1024 |
+| the Hilbert pair in use | 8.25 ms | 8.25 ms | 127 Hz at 3.5 kHz | 199 x 2 |
+| **this image: CW 64, SSB 256** | **11.0 ms** | **5.9 ms** | 144 Hz / 34 Hz | 256 / 1024 |
+
+On CW the short block is 2.35 ms *earlier* than the pair it replaces and its 144 Hz skirt is tighter
+than the pair's 127 Hz at 3.5 kHz, where a CW path's own IIR finishes the shape. On SSB the skirt is why
+the option exists and is unchanged.
+
+Why a band test and not a mode test: **at 64, 13 of the 29 paths whose band reaches 0 Hz pass DC no
+better than the pair, and the loudest 1.9 dB worse** (section 11). Those paths are SSB as well as CW -
+the "LPF" entries are where most CW operation actually sits - so giving every CW path the short block
+would have bought latency on paths that cannot pay for it. A path is narrow when
+`low_edge - CONVOLUTION_LOW_CUT_HZ > 1`, which is a property of the band this module designs and not of
+the mode the operator happens to be in.
+
+What it costs, measured as the difference from the shipping convolution image: **+1,760 bytes of text**
+(the 64-point filter transform and the 1024-point design transform, which the 256-point design did not
+link) and **+144 bytes of `.bss`**. The RAM is near zero because the arrays are sized for the long
+geometry either way: `nfor = nc / size` and the partitions are the first `nfor` of
+`CONVOLUTION_MAX_NO_OF_BLOCKS`, so a short block filters with fewer of the same arrays. A short design
+runs in a 1024-point transform (8.2 KB of the 36.9 KB scratch) rather than a 4096-point one, so it also
+costs a third of the logarithms and sines of the long design at every filter change on those paths.
+
+AM and SAM are untouched by any of this, and that is structural rather than a promise.
+`CONVOLUTION_USED_FOR()` is USB, LSB and CW; AM and SAM take the `RadioManagement_UsesBothSidebands()`
+branch into `AudioDriver_DemodSAM()`, which is `sqrt(I*I + Q*Q)` for AM - an envelope detector, which is
+the one demodulator that does not need the quadrature relationship to be right, and so the reason both
+the Hilbert pair and this filter are skipped for it (`audio_driver.c`, "for SAM & AM leave out this
+processor-intense filter"). Neither the geometry nor the phase of the convolution filter can reach AM's
+audio, and switching SSB to AM leaves `cbs` as the last SSB path left it - AM never reads it. The
+convolution-off image, which is also the one AM runs in on a shipping radio, is byte-identical after
+this change: `fw-mchf.elf` reported the same `text 378265, data 2304, bss 94100` before and after it.
+
+The narrow test is by band and not by mode, and that has a consequence worth stating plainly: the paths
+that change are the ones whose band clears the low edge, which for CW is the sidetone-pitched paths, and
+what keeps the "LPF" paths on 256 is section 11 - they pass DC no better at 64 than the pair, and some
+1.9 dB worse. So it is not "CW gets the short block"; it is "a path may have it when its band can pay
+for it", and on today's table that is the narrow ones.
+
+The probe's section 9 had to change with it, and the mistake is worth recording because it is the kind
+that reads as a pass: it subtracted `delay_decimated_ms` - the buffering measured once, in section 2, on
+the 2.7 kHz path - from whatever path it was timing. With only one geometry that was right by
+construction. With two it printed the CW path's taps as **-4.1 ms**, with "ok" beside it. Section 9 now
+computes each path's buffering from `cbs.size` and the path's own rate.
+
+#### Is the delay the same across each band? Not on SSB, and it does not need to be
+
+Minimum phase buys its short delay by making the delay depend on frequency: it is least in the middle
+and rises towards the edges, where the group delay of a steep transition lives. Probe section 9b measures
+a tone switched on at five offsets out to 99 % of the edge, on every SSB width and on CW:
+
+| band | rate | mid-band | 80 % | 95 % | 99 % | spread |
+|---|---|---|---|---|---|---|
+| CW 500 Hz | 12 kHz | 5.92 ms | 6.17 | 6.08 | 6.08 | **0.25 ms** |
+| SSB 2.1 kHz | 12 kHz | 11.33 | 12.17 | 13.50 | 14.58 | 3.25 ms |
+| SSB 2.7 kHz | 12 kHz | 11.00 | 11.75 | 13.17 | 14.42 | 3.42 ms |
+| SSB 3.4 kHz | 12 kHz | 10.75 | 11.42 | 12.83 | 14.17 | 3.42 ms |
+| SSB 4.8 kHz | 12 kHz | 10.50 | 11.00 | 12.42 | 13.83 | 3.33 ms |
+| SSB 5.0 kHz | 24 kHz | 10.50 | 10.92 | 12.33 | 13.83 | 3.33 ms |
+
+The spread is 3.25 to 3.42 ms on **every** SSB width and 0.25 ms on CW, which is the fact that closes
+the question: it does not grow with bandwidth, and the 24 kHz path matches the 12 kHz ones because the
+response length scales with the geometry rather than with the band. Mid-band is flat to 0.1 ms; the rise
+is in the last 20 % of the band, where speech has the least energy. Wider paths are slightly *less*
+delayed mid-band (11.33 ms at 2.1 kHz against 10.50 at 5.0), because a narrower band needs more delay to
+reach the same steepness.
+
+So there is nothing here for an equaliser to fix. The alternative - linear phase, which is flat - costs
+6.7 to 37 ms of delay for the same bands and the same skirt (section 9's second column), so it trades a
+property nobody can hear against one everybody can. If edge smearing is ever heard on SSB, the cheap
+experiment is the 128-point geometry on that path (71 Hz, 5.7 ms) rather than an all-pass: an all-pass
+spends taps out of the 1024 that make the 34 Hz skirt, which is what the filter is switched on for.
+
+Section 9b's table is a host measurement of the module, not of a radio. The 3.8 to 4.6 kHz paths are not
+in it: they carry `i_rx_4k5_coeffs` and so fall outside the SSB/CW mode set `find_path()` returns. The
+4.8 kHz row is the widest SSB-mode path at 12 kHz and the 5.0 kHz row is the one that runs at 24 kHz.
+
 #### The measurement build: what to flash and what to write down
 
 Everything above is measured on a host. The three numbers that decide whether `USE_CONVOLUTION` stops
@@ -2832,6 +2925,136 @@ So "c256 with NB is glitchy in the waterfall" is not the filter starving the aud
 work: a 100-microsecond block in the loop that also owns the display, arriving in bursts, exactly when
 impulses do. The fix is measurement and placement, not a cheaper blanker - and the A/B between c128 and
 stock should be run with both NB and NR off, or the comparison is not of the filters.
+
+## The WOLA filter, `USE_WOLA_FILTER`
+
+A 50 % overlap-add of Blackman-windowed transforms with a rectangular band mask, in
+`drivers/audio/audio_wola.c`. It does the job of `USE_CONVOLUTION` - one sideband of an I/Q pair, with
+the other suppressed and the band edges cut - but it builds no impulse response, keeps no partition
+history and runs no time-domain FIR. It replaces the two 199-tap Hilbert FIRs in USB, LSB and CW and
+leaves every other mode alone (AM and SAM need a low pass, not a sideband; FM needs the discriminator).
+It and `USE_CONVOLUTION` are mutually exclusive at runtime and may both be compiled in.
+
+### What it measures
+
+Driven the way the audio interrupt drives it, i.e. in the 32-sample slices `IQ_BLOCK_SIZE` gives at
+48 kHz, against a tone snapped to a transform bin:
+
+Every filter path the radio has, at the rate it actually runs at (12 kHz for 1.4k..4.0k, 24 kHz for
+5.0k, 48 kHz above), a bin-centred tone in the middle of the passband, driven in 32-sample slices:
+
+| path | passband error | rejected sideband |
+| --- | --- | --- |
+| CW 300 Hz | 3.3e-07 | -151.6 dB |
+| CW 500 Hz | 3.0e-07 | -147.0 dB |
+| SSB 1.4k | 2.9e-07 | -137.7 dB |
+| SSB 1.6k | 2.3e-07 | -138.9 dB |
+| SSB 1.8k | 2.7e-07 | -139.0 dB |
+| SSB 2.1k | 2.6e-07 | -139.0 dB |
+| SSB 2.3k | 2.3e-07 | -138.0 dB |
+| SSB 2.5k | 3.1e-07 | -137.6 dB |
+| SSB 2.7k | 4.2e-07 | -139.4 dB |
+| SSB 2.9k | 3.4e-07 | -139.1 dB |
+| SSB 3.2k | 2.0e-07 | -135.9 dB |
+| SSB 3.4k | 2.5e-07 | -138.9 dB |
+| SSB 3.6k | 2.8e-07 | -136.8 dB |
+| SSB 3.8k | 2.3e-07 | -136.8 dB |
+| SSB 4.0k | 2.7e-07 | -133.3 dB |
+| SSB 5.0k (24 k) | 3.1e-07 | -137.6 dB |
+| SSB 6.0k (48 k) | 3.6e-07 | -138.8 dB |
+| SSB 8.0k (48 k) | 2.7e-07 | -139.7 dB |
+| SSB 10k (48 k) | 3.1e-07 | -137.6 dB |
+
+The worst path is 4.0k at -133 dB and the best is the 300 Hz CW path at -152 dB; nothing degrades as
+the band widens towards Nyquist, and LSB is the mirror of USB (1.8k LSB keeps -1805..-23 Hz).
+
+2.6e-07 is float32's own floor, not the filter's. For comparison on the same signal the Hilbert pair
+gives -75 dB and the partitioned convolution -110 dB, so image rejection is the one property this
+filter beats both on. Arithmetic is one transform pair per 256 samples - no tap history, no
+minimum-phase conversion - which is why it is the lighter of the three in processor time even though it
+is the sharpest.
+
+### Two numbers that decide whether it suits a path
+
+* **Latency is 288 samples behind its input**: 24 ms at 12 kHz, 6 ms at 48 kHz. A block is only whole
+  once its last slice has arrived, the worker inverts it on the following pass, and it is then handed
+  back as slices. Against 8.25 ms for the Hilbert pair and 11-15 ms for the convolution. This is the
+  delay of a whole SSB filter as the operator hears it.
+* **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
+  5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
+  300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it
+  sounds: the 300 Hz path is 0.0 dB at its centre, +1.9 dB at +250 Hz, **-72 dB at +500 Hz** and
+  -100 dB at +1 kHz. A tone that falls *between* two bins is a different matter - it is spread across
+  the mask edge by the transform itself and reads badly (a 900 Hz tone in a 2.4k path reads -1.8 dB,
+  and 1e-12 when snapped to a bin). That is the resolution of any FFT this long, not a defect in the
+  mask, and it is why the table above is quoted at bin-centred tones.
+
+### The synthesis weight, and why it is easy to get wrong
+
+Analysis multiplies the signal by `w`, synthesis multiplies the result by `syn`, and a sample covered at
+offsets `t` and `t+H` of the frame comes back as `x*(w[t]*syn[t] + w[t+H]*syn[t+H])`. That is 1 for every
+`t` exactly when
+
+```
+syn[t] = 1 / (w[t] + w[t+H])
+```
+
+The plausible-looking `w[t] / (w[t]^2 + w[t+H]^2)` satisfies a **different** identity - it is right only
+if the analysis window is squared as well - and it leaves the sum above spread from 1.0 to 2.94 across
+the frame. An earlier draft of the module used it and measured 845x gain with 58 dB of error, which
+sounds like noise rather than like a filter. With the sum the pass-through reconstructs to 1e-15.
+
+The window is periodic (`2*pi*t/N`, not `N-1`), so `w[0] + w[H] = 1` and the division is never by zero.
+Blackman is why the division exists at all: at 50 % overlap `w[t] + w[t+H]` is not 1, it ripples
+between 0.68 and 1.
+
+### The seam
+
+The audio interrupt does the analysis window on a block and leaves; the PendSV worker
+(`AudioDriver_WolaHighPrio()`, called beside `convolution_handle()` in
+`UiDriver_TaskHandler_HighPrioTasks()`) does the transform pair and the overlap-add. This is the same
+seam and the same reasoning as the convolution filter's: a transform pair per block is more than an
+interrupt that runs every 667 us should do, and what the filter does not hand back is silence for that
+part of the slice only.
+
+Note that the interrupt carries **32 samples at 48 kHz, not a whole hop** (the hop is 256), and only
+**8 samples at 12 kHz** after decimation. The seam therefore assembles a block across several calls and
+hands it back as slices, each taking the next part of it. Treating every call as a block would make the
+frame a quarter of its length and the passband four times too wide.
+
+Two counters, and keeping them apart is what makes a slow worker recoverable:
+
+* `wola_blocks_filled` advances whenever a block is whole, because the block has already been written
+  into its ring slot whether or not anything can be done with it yet.
+* `wola_frames_made` advances only when a frame is really handed to the worker.
+
+`AudioDriver_WolaOutput()` hands blocks back by the second of those. An earlier draft advanced one
+counter for both, so a pass that found a frame still waiting *counted* the block and dropped the frame
+it would have made. Each refusal then put the two ends permanently one block apart, and since nothing
+ever brought them back together the audio pulsed and only a restart cleared it. Measured on the bench
+with a worker that runs every third pass: 3.2 % of slices silent, spread through the run. With the
+counters split the same test is silent for its **first 63 slices only** - the tail accumulator
+filling - and for nothing afterwards, at any worker speed down to one pass in eight.
+
+`AudioDriver_WolaReset()` is called from `AudioDriver_SetProcessingChain()` whenever a WOLA mode is
+selected, because a different filter path is a different sample rate, hence a different block length
+and a held-over block that belongs to a stream that has ended.
+
+### Measuring it on a radio
+
+`#define WOLA_MEASURE` in `hardware/uhsdr_board_config.h` instruments the two ends of the interrupt,
+the worker's inverse transform and the mask design in DWT cycles, the same way `CONVOLUTION_MEASURE`
+does for the other filter, so the two can be compared on one radio instead of in this file:
+
+```
+wola_meas_isrin_cyc_max        AudioDriver_WolaInput()  in the audio interrupt
+wola_meas_isrout_cyc_max       AudioDriver_WolaOutput() in the audio interrupt
+wola_meas_worker_cyc_max       AudioDriver_WolaHighPrio(), peak of a pass
+wola_meas_worker_cyc_last      the most recent pass
+wola_meas_design_cyc_max       AudioDriver_WolaSetFilterPath(), RX processor held off
+```
+
+Costs one clock read per call: measure with it on, ship with it off.
 
 ## The streaming SITOR-B receiver, rewritten around what the mode actually gives away
 

@@ -32,6 +32,40 @@
 #error "FFT_CONVOLUTION_SIZE has to be 64, 128 or 256: those are the float32 CFFT instances this module is given, and a block is half of it.  It is not a sample rate - the IQ rate is IQ_SAMPLE_RATE, 48000, set by the codec clock."
 #endif
 
+// A second, shorter geometry for the narrow CW paths, because the geometry is a latency/selectivity
+// trade and the two modes want opposite ends of it.  Measured on this bench, time from a tone being
+// switched on to half level, and the -6 to -60 dB skirt past the passband edge:
+//
+//      geometry   SSB path      CW 500 Hz path    skirt
+//      64          2.9 ms        5.9 ms            144 Hz
+//      128         5.7 ms        9.2 ms             71 Hz
+//      256        11.0 ms       15.0 ms             34 Hz
+//      the Hilbert pair in use, 8.25 ms on every path, 127 Hz skirt at 3.5 kHz
+//
+// So on CW, 64 is two and a half milliseconds *earlier* than the pair it replaces, and on SSB the
+// skirt it would lose is the reason the option exists.  This used to be a build-time choice for the
+// whole image, which is why the README could only compare geometries by flashing three radios.
+//
+// The block size is therefore a property of the filter path rather than of the build, and the arrays
+// stay sized for the largest: nfor = nc / size and the partitions are the first nfor of
+// CONVOLUTION_MAX_NO_OF_BLOCKS, so a shorter block filters with fewer of the same arrays and nothing
+// is copied or allocated per path.  The cost is one transform instance the 256 point design did not
+// link, and the design's own transform (2 * MAX_NO_OF_BLOCKS * 64 = 1024 points) which fits the
+// design scratch sized for 256.  Both are flash; the RAM is unchanged.
+#ifndef CONVOLUTION_CW_BLOCK_DIVISOR
+// With FFT_CONVOLUTION_SIZE 256 a CW path gets a 64 point transform: a block of 64 samples.  1 turns
+// the second geometry off and the image is exactly what it was before.
+#define CONVOLUTION_CW_BLOCK_DIVISOR 4
+#endif
+
+#if CONVOLUTION_CW_BLOCK_DIVISOR == 4
+#define CONVOLUTION_CFFT_INSTANCE_SMALL   arm_cfft_sR_f32_len64
+#elif CONVOLUTION_CW_BLOCK_DIVISOR == 2
+#define CONVOLUTION_CFFT_INSTANCE_SMALL   arm_cfft_sR_f32_len128
+#else
+#define CONVOLUTION_CFFT_INSTANCE_SMALL   CONVOLUTION_CFFT_INSTANCE
+#endif
+
 // All transforms below ask CMSIS for natural order (bitReverseFlag = 1) by default.  Its raw output
 // is a mixed-radix digit reversal, not the binary reversal a radix-2 DIF engine produces, so an
 // __RBIT-indexed mask or gather is wrong here.
@@ -95,6 +129,22 @@ static const uint16_t conv_raw_order[FFT_CONVOLUTION_SIZE] = {
 #define CONVOLUTION_MINPHASE_CFFT_INSTANCE   arm_cfft_sR_f32_len1024
 #else
 #error "the minimum phase design needs a CFFT of 2 * CONVOLUTION_MAX_NO_OF_BLOCKS * FFT_CONVOLUTION_SIZE points, and CMSIS has 1024, 2048 and 4096: choose the two so that their product is 512, 1024 or 2048, or define CONVOLUTION_LINEAR_PHASE"
+#endif
+
+// The same transform, for the short geometry, and the length that goes with it.  A 64 point block has
+// a 256 tap response, so its design needs 2 * 8 * 64 points rather than 4096: a shorter cepstrum, a
+// shorter logarithm and a third of the sines to compute at every filter change the path is entered
+// with.  Where that length is not one CMSIS has, the short geometry keeps the long design transform -
+// it is only the design that is longer, the response filtered is still the short one.
+#if   CONVOLUTION_CW_BLOCK_DIVISOR == 4 && CONVOLUTION_MINPHASE_FFT_SIZE == 4096
+#define CONVOLUTION_MINPHASE_CFFT_INSTANCE_SMALL   arm_cfft_sR_f32_len1024
+#define CONVOLUTION_MINPHASE_FFT_SIZE_SMALL        1024
+#elif CONVOLUTION_CW_BLOCK_DIVISOR == 2 && CONVOLUTION_MINPHASE_FFT_SIZE == 4096
+#define CONVOLUTION_MINPHASE_CFFT_INSTANCE_SMALL   arm_cfft_sR_f32_len2048
+#define CONVOLUTION_MINPHASE_FFT_SIZE_SMALL        2048
+#else
+#define CONVOLUTION_MINPHASE_CFFT_INSTANCE_SMALL   CONVOLUTION_MINPHASE_CFFT_INSTANCE
+#define CONVOLUTION_MINPHASE_FFT_SIZE_SMALL        CONVOLUTION_MINPHASE_FFT_SIZE
 #endif
 #endif
 #endif
@@ -754,6 +804,10 @@ uint16_t AudioDriver_ConvolutionOutput(float32_t* i, float32_t* q, uint16_t coun
 
 static ConvolutionBuffers cob;
 ConvolutionBuffersShared cbs;
+// The transform the filter runs in for the path in use: the long one unless that path was given the
+// short block.  Set with cbs.size in AudioDriver_ConvolutionSetFilterPath() and read by the mask
+// design, the audio interrupt and the worker, so it is only ever changed with the seam closed.
+static const arm_cfft_instance_f32* conv_cfft = &CONVOLUTION_CFFT_INSTANCE;
 
 void AudioDriver_CalcConvolutionFilterCoeffs (int N, float32_t f_low, float32_t f_high, float32_t samplerate, int wintype, int rtype, float32_t scale)
 {
@@ -878,13 +932,19 @@ void AudioDriver_CalcConvolutionFilterCoeffs (int N, float32_t f_low, float32_t 
 static void convolution_minimum_phase(int nc)
 {
     float32_t* const x = cob.design_scratch;
-    const int points = CONVOLUTION_MINPHASE_FFT_SIZE;
+    // The short geometry designs in a transform an eighth the length: the response is a quarter as
+    // long and the transform is four times the response.  Which one is used follows cbs.small, set by
+    // AudioDriver_ConvolutionSetFilterPath() from the path's band, and the scratch holds the longest
+    // of them either way (32.8 KB of the 36.9 KB array at 4096 points, 8.2 KB at 1024).
+    const int points = cbs.small ? CONVOLUTION_MINPHASE_FFT_SIZE_SMALL : CONVOLUTION_MINPHASE_FFT_SIZE;
+    const arm_cfft_instance_f32* const cfft =
+            cbs.small ? &CONVOLUTION_MINPHASE_CFFT_INSTANCE_SMALL : &CONVOLUTION_MINPHASE_CFFT_INSTANCE;
 
     for (int k = 0; k < 2 * points; k++)
     {
         x[k] = k < 2 * nc ? cbs.impulse[k] : 0.0f;
     }
-    arm_cfft_f32(&CONVOLUTION_MINPHASE_CFFT_INSTANCE, x, 0, 1);
+    arm_cfft_f32(cfft, x, 0, 1);
 
     float32_t peak = 0.0f;
     for (int k = 0; k < points; k++)
@@ -906,7 +966,7 @@ static void convolution_minimum_phase(int nc)
         x[2 * k] = 0.5f * logf(x[2 * k] < lowest ? lowest : x[2 * k]);
         x[2 * k + 1] = 0.0f;
     }
-    arm_cfft_f32(&CONVOLUTION_MINPHASE_CFFT_INSTANCE, x, 1, 1);
+    arm_cfft_f32(cfft, x, 1, 1);
 
     // The worst possible moment for a worker pass, and the reason the seam is closed during a design:
     // the half-finished cepstrum is all of x, and x is the worker's fftin, fftout and accum.  Tested
@@ -927,7 +987,7 @@ static void convolution_minimum_phase(int nc)
         x[2 * k] = 0.0f;
         x[2 * k + 1] = 0.0f;
     }
-    arm_cfft_f32(&CONVOLUTION_MINPHASE_CFFT_INSTANCE, x, 0, 1);
+    arm_cfft_f32(cfft, x, 0, 1);
 
     for (int k = 0; k < points; k++)
     {
@@ -936,7 +996,7 @@ static void convolution_minimum_phase(int nc)
         x[2 * k] = magnitude * cosf(phase);
         x[2 * k + 1] = magnitude * sinf(phase);
     }
-    arm_cfft_f32(&CONVOLUTION_MINPHASE_CFFT_INSTANCE, x, 1, 1);
+    arm_cfft_f32(cfft, x, 1, 1);
 
     for (int k = 0; k < 2 * nc; k++)
     {
@@ -994,9 +1054,9 @@ void AudioDriver_SetConvolutionFilter (int nc, float32_t f_low, float32_t f_high
     // do FFT
 #ifdef CONVOLUTION_RAW_ORDER
     // the design's spectrum stays in the same raw order the worker will multiply
-    arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cbs.maskgen, 0, 0);
+    arm_cfft_f32(conv_cfft, cbs.maskgen, 0, 0);
 #else
-    arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cbs.maskgen, 0, 1);
+    arm_cfft_f32(conv_cfft, cbs.maskgen, 0, 1);
 #endif
     // take input from maskgen and put output into fmask
     for(int idx = 0; idx < cbs.size * 4; idx++)
@@ -1069,7 +1129,30 @@ void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_h
 #endif
     AudioDriver_ConvolutionReset();
 
+    // Which geometry this path is given.  Narrow paths get the short block, because the block is the
+    // delay and those paths carry no adjacent channel worth protecting: CW's nearest neighbour is
+    // hundreds of Hz away and its own IIR finishes the shape.  A path whose band reaches zero (the
+    // "LPF" entries, which are SSB as well as CW) keeps the long block whatever mode it is used in,
+    // because at 64 measured on this bench 13 of the 29 such paths pass DC no better than the Hilbert
+    // pair does and some pass it 1.9 dB louder - the low edge needs the response length.  That is the
+    // measured reason this is a decision per path and not per mode.
+    bool narrow = false;
+    if (CONVOLUTION_CW_BLOCK_DIVISOR > 1)
+    {
+        // the band's lower edge as this module will design it, i.e. after the low cut has been applied
+        const float32_t band_centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
+        const float32_t band_low = band_centre - width_hz / 2.0f;
+        narrow = (band_low - CONVOLUTION_LOW_CUT_HZ) > 1.0f;
+    }
+
     cbs.size = FFT_CONVOLUTION_SIZE / 2;
+    if (narrow)
+    {
+        cbs.size /= CONVOLUTION_CW_BLOCK_DIVISOR;
+    }
+    cbs.small = narrow;
+    // the transform the filter itself runs in, cached so the per-block paths do not branch on it
+    conv_cfft = narrow ? &CONVOLUTION_CFFT_INSTANCE_SMALL : &CONVOLUTION_CFFT_INSTANCE;
     // The partitions must fit the arrays: nfor = nc / size, and fmask[]/fftout[] have
     // CONVOLUTION_MAX_NO_OF_BLOCKS of them, so the longest response the block size allows is
     // MAX_NO_OF_BLOCKS * size taps.  Clamped rather than asserted, because this runs on whatever
@@ -1233,9 +1316,9 @@ void convolution_handle()
 	                // fftout[nfor] --> changing output buffers !
 	                // FFT performed on fftin inplace
 #ifdef CONVOLUTION_RAW_ORDER
-	                arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cob.fftin, 0, 0);
+	                arm_cfft_f32(conv_cfft, cob.fftin, 0, 0);
 #else
-	                arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cob.fftin, 0, 1);
+	                arm_cfft_f32(conv_cfft, cob.fftin, 0, 1);
 #endif
 	                // copy output from fftin into current fftout buffer
 	                for (int idx = 0; idx < fft_conv_size * 2; idx++)
@@ -1292,9 +1375,9 @@ void convolution_handle()
 	                // audio is in right half of the output buffer accum
 #ifdef CONVOLUTION_RAW_ORDER
 	                // the multiply loop above accumulated in natural order, so the inverse can take it
-	                arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cob.accum, 1, 0);
+	                arm_cfft_f32(conv_cfft, cob.accum, 1, 0);
 #else
-	                arm_cfft_f32(&CONVOLUTION_CFFT_INSTANCE, cob.accum, 1, 1);
+	                arm_cfft_f32(conv_cfft, cob.accum, 1, 1);
 #endif
 	                // fftw_execute (a->crev);
 	                // the input history was already restored from the block above, before the

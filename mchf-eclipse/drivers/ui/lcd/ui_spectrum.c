@@ -1580,8 +1580,13 @@ static void UiSpectrum_RedrawSpectrum()
         __DSB();
         // we make sure the interrupt sees this variable value by ensure all memory operations have been done
         // after this point
-        arm_copy_f32(&sd.FFT_RingBuffer[sd.samp_ptr],&sd.FFT_Samples[0],sd.fft_iq_len-sd.samp_ptr);
-        arm_copy_f32(&sd.FFT_RingBuffer[0],&sd.FFT_Samples[sd.fft_iq_len-sd.samp_ptr],sd.samp_ptr);
+        // The split point is read once.  Reading sd.samp_ptr twice would let the interrupt move it
+        // between the two copies and the second one would then be told to take a different number of
+        // samples than the first left room for, which fills the frame with whatever came next rather
+        // than with the samples either side of the split.
+        const uint16_t split = sd.samp_ptr;
+        arm_copy_f32(&sd.FFT_RingBuffer[split],&sd.FFT_Samples[0],sd.fft_iq_len-split);
+        arm_copy_f32(&sd.FFT_RingBuffer[0],&sd.FFT_Samples[sd.fft_iq_len-split],split);
         sd.reading_ringbuffer = false;
         // Apply gain to collected IQ samples and then do FFT
         // Scale input according to A/D gain and apply Window function

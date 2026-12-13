@@ -7,7 +7,7 @@
  **---------------------------------------------------------------------------------**
  **                                                                                 **
  **  File name:                                                                     **
- **  Description:                                                                   **
+ **  Description: Simple Timing Profiler                                            **
  **  Last Modified:                                                                 **
  **  Licence:       GNU GPLv3                                                      **
  ************************************************************************************/
@@ -20,8 +20,13 @@
  * In order to read the counters here, you'll need to connect
  * using a real-time debugger, pause execution and read values.
  * Not a big deal with ST-Link and Eclipse or gdb.
+ *
+ * profileFrameStamp is the exception that is meant to be read by the firmware itself: the load
+ * readout in drivers/ui/ui_driver.c shows it, because an interrupt that hands its work to a thread
+ * is not measurable by timing the interrupt alone.
  */
 EventProfile_t eventProfile;
+ProfilingFrameStamp profileFrameStamp;
 
 #if 0
 // the code below is only used to ease profiling with eclipse

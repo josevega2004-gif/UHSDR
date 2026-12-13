@@ -108,6 +108,11 @@ typedef struct
     int						nfor; // no. of blocks in the convolution
     int						buffidx; // buffer pointer
     int						DF; // decimation factor
+    // true when this path was given the short block (the narrow CW geometry) rather than
+    // FFT_CONVOLUTION_SIZE / 2: it selects the CFFT instance, the design transform and the partition
+    // count, all of which follow from size rather than from the build.  See the geometry note in
+    // audio_convolution.c for the measurements that decide which paths get it.
+    bool					small;
     float32_t				impulse[CONVOLUTION_MAX_NO_OF_COEFFS * 2]; // impulse response has real and imaginary components
     float32_t				maskgen[FFT_CONVOLUTION_SIZE * 2];
 } ConvolutionBuffersShared;

@@ -96,6 +96,17 @@ typedef struct {
 #define CONVOLUTION_USED_FOR(mode)  false
 #endif
 
+// The light WOLA filter takes over exactly the modes the convolution filter would, and for the same
+// reason: USB, LSB and CW are the modes that need one sideband suppressed, and they are the only ones
+// this filter is designed for.  AM, SAM and FM keep the stock chain - AM and SAM need a low pass, not
+// a sideband, and FM needs the whole discriminator bandwidth.  It replaces the Hilbert pair where the
+// convolution filter does, so the two never both run and a build may have both compiled in.
+#ifdef USE_WOLA_FILTER
+#define WOLA_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW)
+#else
+#define WOLA_USED_FOR(mode)  false
+#endif
+
 // -----------------------------
 // FFT buffer, this is double the size of the length of the FFT used for spectrum display and waterfall spectrum
 #ifdef USE_FFT_1024
@@ -416,6 +427,10 @@ typedef struct SMeter
 //
 #define	AUTO_RFG_DECREASE_LOCKOUT	1
 #define	AUTO_RFG_INCREASE_TIMER		5//10
+// AM/SAM release, in calls of the 40 ms gain loop.  5 is the stock value and is what SSB and CW
+// keep; 50 turns the stock 7.5 dB/s crawl-back into 0.75 dB/s, which stops the gain chasing every
+// syllable of a strong neighbour on another CB channel.  See RadioManagement_HandleRxIQSignalCodecGain().
+#define	AUTO_RFG_INCREASE_TIMER_AM	50
 //
 //#define	AGC_SLOW			0		// Mode setting for slow AGC
 //#define	AGC_MED				1		// Mode setting for medium AGC

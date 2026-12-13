@@ -61,6 +61,7 @@
 #include "psk.h"
 
 #include "audio_convolution.h"
+#include "audio_wola.h"
 #include "audio_agc.h"
 
 #define SPLIT_ACTIVE_COLOUR         		Yellow      // colour of "SPLIT" indicator when active
@@ -940,6 +941,9 @@ void UiDriver_FrequencyUpdateLOandDisplay(bool full_update)
 
 // position of the DSP timing display on the debug line, between the debug marker and the load
 #define DSP_TIMING_X 100
+// where the load of a frame is split into the audio interrupt and the thread it pends, on the same
+// line: DSP_TIMING_X is good for 15 columns (x 100..220) and LOAD_X is 280, so the gap starts at 226
+#define LOAD_SPLIT_X (DSP_TIMING_X + 8 * 15 + 6)
 
 /**
  * Average duration of a profiled event in microseconds and reset of its counter, so that the LCD
@@ -976,6 +980,16 @@ void UiDriver_DebugInfo_DisplayEnable(bool enable)
 	{
 		UiLcdHy28_PrintText(ts.Layout->LOAD_X,ts.Layout->LOADANDDEBUG_Y,"     ",White,Black,0);
 		UiLcdHy28_PrintText(DSP_TIMING_X,ts.Layout->LOADANDDEBUG_Y,"              ",White,Black,0);
+		// the split is at most 15 columns, and "t99 (in ISR)" is more than the frames it explains
+		UiLcdHy28_PrintText(LOAD_SPLIT_X,ts.Layout->LOADANDDEBUG_Y,"               ",White,Black,0);
+		// and everything the deeper levels put below this line, so that turning the display off
+		// leaves none of it behind
+		for (uint8_t row = 1; row <= 5; row++)
+		{
+			UiLcdHy28_PrintText(0,(uint16_t)(ts.Layout->LOADANDDEBUG_Y + 9 * row),
+					"                                        ",White,Black,0);
+		}
+		ts.debug_info_level = 0;
 	}
 
 	ts.show_debug_info = enable;
@@ -7099,9 +7113,34 @@ void UiAction_ChangeDynamicTuning()
 	UiDriver_DisplayFreqStepSize();
 }
 
+/**
+ * One press on the S-meter corner steps through what the debug display shows, because all of it at
+ * once is too much to read on a 320x240 page and a page too busy to read is no better than none:
+ *
+ *   0  nothing
+ *   1  the load line, with the cost of the pipeline stages on it
+ *   2  ... plus the WOLA seam counters
+ *   3  ... plus the four encoder lines
+ *
+ * The load line is the one watched in normal use, so it comes first and the least wanted last.
+ */
+void UiAction_CycleDebugInfoDisplay(void)
+{
+	if (ts.show_debug_info == false || ts.debug_info_level >= 3)
+	{
+		UiDriver_DebugInfo_DisplayEnable(ts.show_debug_info == false);
+		ts.debug_info_level = ts.show_debug_info ? 1 : 0;
+	}
+	else
+	{
+		ts.debug_info_level++;
+	}
+}
+
 void UiAction_ChangeDebugInfoDisplay()
 {
 	UiDriver_DebugInfo_DisplayEnable(!ts.show_debug_info);
+	ts.debug_info_level = ts.show_debug_info ? 1 : 0;
 }
 
 static void UiAction_ChangeFilterBW()
@@ -7791,6 +7830,11 @@ void UiDriver_TaskHandler_HighPrioTasks()
 {
     // READ THE LENGTHY COMMENT ABOVE BEFORE CHANGING ANYTHING BELOW!!!
     // YES, READ IT! Thank you!
+#ifdef PROFILE_EVENTS
+    // What the audio interrupt handed over to this lower preemption level, timed for the load readout:
+    // see UiDriver_Load_Display() further down and profileFrameStart() in profiling.h.
+    profileTimedEventStart(ProfileHighPrioThread);
+#endif
     if (ads.af_disabled == false)
     {
         // we only process these audio things if rx data processing is active
@@ -7812,7 +7856,32 @@ void UiDriver_TaskHandler_HighPrioTasks()
 #ifdef USE_CONVOLUTION
     	convolution_handle();
 #endif
-
+#ifdef USE_WOLA_FILTER
+    // The same seam as convolution_handle() and the same place in the pass: the inverse transform is
+    // what this thread exists to take off the audio interrupt.  A no-op when no frame is waiting.
+    AudioDriver_WolaHighPrio();
+#endif
+#ifdef PROFILE_EVENTS
+    // Close the frame the audio interrupt stamped: from the interrupt taking its DMA buffer to here is
+    // what one block of the receive chain costs the radio, interrupted or not.  Nothing runs for that
+    // block after this point.  When this function runs inside the audio interrupt instead of the
+    // PendSV (no USE_PENDSV_FOR_HIGHPRIO_TASKS), the stamp is this interrupt's own and the start below
+    // is this frame's as well, so the subtraction picks that duration and not a neighbour's.
+    profileTimedEventStop(ProfileHighPrioThread);
+    profileTimedEventStop(ProfileAudioFrameDone);
+    {
+        ProfilingTimedEvent* const isr = profileTimedEventGet(ProfileAudioInterrupt);
+        ProfilingTimedEvent* const done = profileTimedEventGet(ProfileAudioFrameDone);
+        const uint32_t isr_cycles = isr->stop - isr->start;
+        ProfilingTimedEvent* const from = profileTimedEventGet(ProfileAudioFrameStamp);
+        from->start = done->stop - isr_cycles;
+        from->stop = done->stop;
+        from->count++;
+        // Mark, do not close: the interrupt that stamped this frame closes it, so that the frames no
+        // one pended this thread for are counted too.  See profileFrameStop() in profiling.h.
+        profileFrameMarkDone(done->stop);
+    }
+#endif
 }
 
 /**
@@ -8098,33 +8167,82 @@ void UiDriver_TaskHandler_MainTasks()
 			{
 				UiDriver_HandleLoTemperature();
 #if 1
-				ProfilingTimedEvent* pe_ptr = profileTimedEventGet(ProfileAudioInterrupt);
-
-				// Share of the interval between two audio interrupts spent inside the handler.  Both
-				// halves come from the build: SystemCoreClock, which HAL_RCC_ClockConfig() sets at
+				// Share of the interval between two audio interrupts that one block of the receive chain
+				// takes, from the interrupt taking its DMA buffer to the PendSV that released it.
+				//
+				// It used to time the audio interrupt alone, which was all the original firmware could
+				// time and is no longer the load: the partitioned convolution filter does its FFTs in the
+				// PendSV handler, and every other high priority task runs there as well, so an interrupt-
+				// only figure drops by the work that was moved out while the processor is just as busy -
+				// only its usage has become less visible.  The frame is measured instead, because the
+				// PendSV is pended by that interrupt and runs before the next one, so the two together
+				// are exactly one period of the chain's own clock, whatever the code does with it.
+				//
+				// Both halves come from the build: SystemCoreClock, which HAL_RCC_ClockConfig() sets at
 				// startup and which the microsecond figures on this same screen already use, and
 				// IQ_INTERRUPT_FREQ, the rate this handler runs at - and uhsdr_board_config.h asserts
 				// that the audio and IQ block rates are one and the same interrupt, so a single number
 				// is enough.  It used to divide by a literal 1120 with a note from 2014 wondering aloud
 				// whether the clock was 168 MHz or 216 MHz.  At 168 MHz and 1500 Hz that constant is
-				// correct, and at any other clock the reading is wrong by exactly that ratio - which is
-				// the wrong way round for the number that decides whether a filter geometry fits on the
-				// chip.  L is the average over the window, P the worst single interrupt in it; see
-				// ProfilingTimedEvent.peak for why the pair matters.
+				// correct, and at any other clock the reading is wrong by exactly that ratio.
+				//
+				// L is the average over the window and P the worst single frame in it; see
+				// ProfilingTimedEvent.peak for why the pair matters - a filter that averages 60 % and
+				// peaks at 130 % misses one block in ten, which is a click, while 60 % flat is silent.
 				const uint32_t cycles_per_interrupt = SystemCoreClock / IQ_INTERRUPT_FREQ;
+				ProfilingTimedEvent* const isr_ptr = profileTimedEventGet(ProfileAudioInterrupt);
+				ProfilingTimedEvent* const thr_ptr = profileTimedEventGet(ProfileHighPrioThread);
 				uint32_t load = 0;
 				uint32_t peak_load = 0;
-				if (pe_ptr != NULL && pe_ptr->count != 0 && cycles_per_interrupt != 0)
+				uint32_t isr_load = 0;
+				uint32_t thr_load = 0;
+				uint32_t frames = 0;
+				if (cycles_per_interrupt != 0)
 				{
-					load      = (uint32_t)((pe_ptr->duration * 100) / ((uint64_t)pe_ptr->count * cycles_per_interrupt));
-					peak_load = (uint32_t)((pe_ptr->peak * 100u) / cycles_per_interrupt);
+					frames = profileFrameStamp.frames;
+					if (frames != 0)
+					{
+						load      = (uint32_t)((profileFrameStamp.total_cycles * 100u) / ((uint64_t)frames * cycles_per_interrupt));
+						peak_load = (uint32_t)((profileFrameStamp.peak_cycles * 100u) / cycles_per_interrupt);
+					}
+					if (isr_ptr != NULL && isr_ptr->count != 0)
+					{
+						isr_load = (uint32_t)((isr_ptr->duration * 100u) / ((uint64_t)isr_ptr->count * cycles_per_interrupt));
+					}
+#ifdef USE_PENDSV_FOR_HIGHPRIO_TASKS
+					// The average of the part of the frame that is not the interrupt: what the PendSV
+					// did for these same frames.  (Without that switch the thread runs inside the
+					// interrupt, the two are one duration and there is no second half to show.)
+					// What the frames took, less what the interrupts in them took.  The interrupt's
+					// own total is accumulated over exactly the interrupts that stamped these frames,
+					// so subtracting two totals is right; an earlier version multiplied one frame's
+					// interrupt duration by the frame count instead, which is only the same while it
+					// never varies.  A mode with no filter still spends most of its frame here.
+					if (thr_ptr != NULL && thr_ptr->count != 0 && frames != 0)
+					{
+						const uint64_t thread = profileFrameStamp.total_cycles > (uint64_t)isr_ptr->duration
+						                      ? profileFrameStamp.total_cycles - (uint64_t)isr_ptr->duration : 0;
+						thr_load = (uint32_t)((thread * 100u) / ((uint64_t)frames * cycles_per_interrupt));
+					}
+#endif
 				}
 				profileTimedEventReset(ProfileAudioInterrupt);
+				profileTimedEventReset(ProfileHighPrioThread);
+				profileFrameReset();
 				char str[20];
+				// the first field keeps its position, width and meaning ("load") for anyone comparing
+				// screenshots across builds; the split follows it, so the interrupt's own share of the
+				// same window can be read off without a second image
 				snprintf(str,20,"L%3u%% P%3u%%",(unsigned int)load,(unsigned int)peak_load);
 				if(ts.show_debug_info)
 				{
 					UiLcdHy28_PrintText(ts.Layout->LOAD_X,ts.Layout->LOADANDDEBUG_Y,str,White,Black,0);
+#ifdef USE_PENDSV_FOR_HIGHPRIO_TASKS
+					snprintf(str,20,"i%2u t%2u",(unsigned int)isr_load,(unsigned int)thr_load);
+#else
+					snprintf(str,20,"i%2u t%2u inISR",(unsigned int)isr_load,(unsigned int)thr_load);
+#endif
+					UiLcdHy28_PrintText(LOAD_SPLIT_X,ts.Layout->LOADANDDEBUG_Y,str,White,Black,0);
 
 					// cost of the two noise reduction stages and of the FFT pair inside the spectral NR
 					// in microseconds per 128 sample frame, all are measured on the very same frames
@@ -8162,6 +8280,33 @@ void UiDriver_TaskHandler_MainTasks()
 					// quick turn reports a1 b1 for nine steps of real movement;  the signed number is
 					// the hardware quadrature decoder and is the one that says whether the knob
 					// reaches the CPU at all.
+					// The seam counters, one line above the encoders.  They are deltas over the refresh,
+					// not totals: as totals they would fill the 20 byte buffer within minutes of tuning
+					// in, and a field cut off by truncation cannot be told from one that reads zero.
+					// in and out should climb together; dropped is the slices the chain could not
+					// answer for, and anything but a few at startup means the worker is being starved.
+					if (ts.debug_info_level >= 2)
+					{
+#ifdef USE_WOLA_FILTER
+						static uint32_t wola_line_in;
+						static uint32_t wola_line_out;
+						static uint32_t wola_line_dropped;
+						const uint32_t wola_in = wola_stat_slices_in;
+						const uint32_t wola_out = wola_stat_slices_out;
+						const uint32_t wola_drop = wola_stat_dropped;
+						snprintf(str,20,"Wi%u Wo%u Wd%u",
+								(unsigned int)(wola_in - wola_line_in),
+								(unsigned int)(wola_out - wola_line_out),
+								(unsigned int)(wola_drop - wola_line_dropped));
+						wola_line_in = wola_in;
+						wola_line_out = wola_out;
+						wola_line_dropped = wola_drop;
+#else
+						snprintf(str,20,"no WOLA");
+#endif
+						UiLcdHy28_PrintText(0,(uint16_t)(ts.Layout->LOADANDDEBUG_Y + 9),str,White,Black,0);
+					}
+					if (ts.debug_info_level >= 3)
 					{
 						UiRotaryDiag_t enc_diag[ENC_MAX];
 						static const char* const enc_diag_names[ENC_MAX] = { "E1","E2","E3","EF" };
@@ -8173,7 +8318,7 @@ void UiDriver_TaskHandler_MainTasks()
 									(enc_diag[enc].state_ab >> 1) & 1, enc_diag[enc].state_ab & 1,
 									(unsigned int)enc_diag[enc].changes_a, (unsigned int)enc_diag[enc].changes_b,
 									(int)enc_diag[enc].count);
-							UiLcdHy28_PrintText(0,(uint16_t)(ts.Layout->LOADANDDEBUG_Y + 9 * (enc + 1)),str,White,Black,0);
+							UiLcdHy28_PrintText(0,(uint16_t)(ts.Layout->LOADANDDEBUG_Y + 9 * (enc + 2)),str,White,Black,0);
 						}
 					}
 #ifdef USE_CONVOLUTION

@@ -43,8 +43,9 @@
 #include "cw_decoder.h"
 #include "freq_shift.h"
 #include "audio_nr.h"
-#ifdef USE_CONVOLUTION
 #include "audio_convolution.h"
+#ifdef USE_WOLA_FILTER
+#include "audio_wola.h"     // independent of USE_CONVOLUTION: the two filters replace the same FIRs
 #endif
 
 #ifdef USE_NAVTEX
@@ -1224,6 +1225,13 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         }
     }
 
+    // The rate these blocks actually carry, shared by both filters so that the design and the seam
+    // cannot drift apart: a mask designed against 48 kHz and applied to 12 kHz samples moves the
+    // passband rather than failing.  Both values are current here - ads.decimated_freq is assigned
+    // above in this same function, from the filter path being installed.
+#define RX_FILTER_RATE  ((float32_t) ((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs) \
+        ? ads.decimated_freq : IQ_SAMPLE_RATE))
+
 #ifdef USE_CONVOLUTION
     // Partitioned convolution RX filtering, DD4WH 2018_08_18.
     //
@@ -1248,8 +1256,7 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // masks against 48 kHz while the blocks arrive at 12 kHz shifts the passband instead of
         // failing.  Both values are current here - ads.decimated_freq is assigned above in this
         // same function, from the filter path that is being installed.
-        const float32_t conv_rate = (float32_t) ((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs)
-                ? ads.decimated_freq : IQ_SAMPLE_RATE);
+        const float32_t conv_rate = RX_FILTER_RATE;
 
         // The band is the filter path's: its width around its centre, not 0..width.  A 500 Hz CW
         // path is centred on the sidetone pitch, and the path's IIR, which still runs after this
@@ -1261,11 +1268,36 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
                                              RadioManagement_LSBActive(dmod_mode), conv_rate);
     }
 #endif
+#ifdef USE_WOLA_FILTER
+    if (WOLA_USED_FOR(dmod_mode))
+    {
+        // Same band and same reasoning as the convolution filter's: the path's width around its
+        // centre, the sideband from the predicate the receiver uses for its i+q / i-q choice, and
+        // the rate the seam hands blocks at.  A mask already made for this band is kept, so a
+        // re-selection that changes nothing costs a comparison.
+        AudioDriver_WolaSetFilterPath((float32_t) FilterInfo[ts.filters_p->id].width,
+                                       (float32_t) ts.filters_p->offset,
+                                       RadioManagement_LSBActive(dmod_mode), RX_FILTER_RATE);
+    }
+#endif
+#undef RX_FILTER_RATE
 
     AudioDriver_SetSamPllParameters();
     AudioDriver_SetRxIqCorrection();
 
     AudioFilter_SetRxHilbertAndDecimationFIR(dmod_mode); // this switches the Hilbert/FIR-filters
+
+#ifdef USE_WOLA_FILTER
+    // A different filter path means a different sample rate, so the seam's blocks are a different
+    // length and the audio it is holding belongs to a stream that has ended.  Starting from empty
+    // costs one block of silence on a change; carrying the old state across costs a stream whose
+    // two ends are permanently out of step, which is heard as audio that pulses and only a restart
+    // clears.  This runs with the RX processor held off, which is why it is safe to clear here.
+    if (WOLA_USED_FOR(dmod_mode))
+    {
+        AudioDriver_WolaReset();
+    }
+#endif
 
     AudioDriver_AgcWdsp_Set();
 
@@ -1887,13 +1919,30 @@ static void AudioDriver_SpectrumCopyIqBuffers(iq_buffer_t* iq_puf_b, const size_
 {
     for(int i = 0; i < blockSize; i++)
     {
+        // The caller checked the flag before it got here, and that check is not enough: this loop
+        // writes 2*blockSize samples and the reader can claim the ring part way through it, so the
+        // two ends end up walking the same slots and the frame the FFT gets has a tear in it.  It is
+        // heard as nothing but seen as a line across the waterfall, only on some sweeps - a redraw
+        // has to land inside a write for it to happen, which is why it comes and goes.
+        // Re-checking here costs a load per sample and lets the reader win, which is the right way
+        // round: the samples this block would have added are replaced by the next block anyway and
+        // nothing is displayed from a half written one.
+        if(sd.reading_ringbuffer)
+        {
+            return;
+        }
         // Collect I/Q samples
         sd.FFT_RingBuffer[sd.samp_ptr] = iq_puf_b->q_buffer[i];    // get floating point data for FFT for spectrum scope/waterfall display
         sd.samp_ptr++;
         sd.FFT_RingBuffer[sd.samp_ptr] = iq_puf_b->i_buffer[i];
         sd.samp_ptr++;
 
-        if(sd.samp_ptr >= sd.fft_iq_len-1)
+        // Wrap at the buffer length, not one short of it.  The reader copies fft_iq_len samples out
+        // of this ring every acquisition, so a write that stops at fft_iq_len-1 leaves the last slot
+        // holding a sample from the previous buffer - a seam in the middle of the frame it
+        // transforms, seen as a faint line that appears on every waterfall sweep regardless of what
+        // is on the air.
+        if(sd.samp_ptr >= sd.fft_iq_len)
         {
             sd.samp_ptr = 0;
         }
@@ -2933,7 +2982,15 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
 
         for(uint32_t i = 0; i < blockSize; i++)
         {
-            int32_t level = abs(I2S_correctHalfWord(src[i].l))>>IQ_BIT_SHIFT;
+            // Both channels, not just I.  A carrier's amplitude lands in I or in Q depending only on
+            // its phase, so checking I alone misses every signal that happens to arrive near
+            // quadrature - the ADC clips on Q while the control loop reads a quiet I and keeps the
+            // gain up.  The symptom is interference that comes and goes as the phase drifts, which
+            // reads as "sometimes" rather than as anything reproducible.  This is measured on the raw
+            // input, before any mode touches the signal, so it is the same bug in every mode.
+            int32_t level_i = abs(I2S_correctHalfWord(src[i].l))>>IQ_BIT_SHIFT;
+            int32_t level_q = abs(I2S_correctHalfWord(src[i].r))>>IQ_BIT_SHIFT;
+            int32_t level = level_i > level_q ? level_i : level_q;
 
             if(level > ADC_CLIP_WARN_THRESHOLD/4)            // This is the release threshold for the auto RF gain
             {
@@ -3021,6 +3078,15 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
             // both this and AudioDriver_SetProcessingChain() read so that the two cannot drift.
 #ifdef USE_CONVOLUTION
             const bool use_convolution = CONVOLUTION_USED_FOR(dmod_mode);
+#else
+            const bool use_convolution = false;
+#endif
+#ifdef USE_WOLA_FILTER
+            // Mutually exclusive by construction: both replace the Hilbert pair and both were built
+            // for the same three modes, so a build that has both compiled in runs convolution.
+            const bool use_wola = WOLA_USED_FOR(dmod_mode) && !use_convolution;
+#else
+            const bool use_wola = false;
 #endif
 
             // in some case we decimate the IQ before passing to demodulator, in some don't
@@ -3074,6 +3140,25 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
             }
             else
 #endif
+#ifdef USE_WOLA_FILTER
+            if (use_wola)
+            {
+                // Same seam as the convolution filter, and the same reason for it: a transform pair
+                // per block is more than an interrupt that runs every 667 us should do, so the
+                // interrupt hands the block over and takes the one the worker finished.  What the
+                // filter does not hand back is silence, and only that part: the samples it did hand
+                // back are already in place.
+                uint16_t wola_taken = AudioDriver_WolaInput(adb.iq_buf.i_buffer, adb.iq_buf.q_buffer, blockSizeIQ);
+                uint16_t wola_given = AudioDriver_WolaOutput(adb.iq_buf.i_buffer, adb.iq_buf.q_buffer, blockSizeIQ);
+                (void) wola_taken;
+                if (wola_given < blockSizeIQ)
+                {
+                    arm_fill_f32(0.0f, adb.iq_buf.i_buffer + wola_given, blockSizeIQ - wola_given);
+                    arm_fill_f32(0.0f, adb.iq_buf.q_buffer + wola_given, blockSizeIQ - wola_given);
+                }
+            }
+            else
+#endif
             if(dmod_mode != DEMOD_SAM && dmod_mode != DEMOD_AM) // for SAM & AM leave out this processor-intense filter
             {
             	// SECOND: Hilbert transform (for all but AM/SAM)
@@ -3114,6 +3199,14 @@ static void AudioDriver_RxProcessor(IqSample_t * const srcCodec, AudioSample_t *
                 // the real part of the filtered block - there is nothing to add or subtract.  This
                 // is what the branch was built for, and the reason it replaces the Hilbert pair
                 // above instead of sitting next to it.
+                arm_copy_f32(adb.iq_buf.i_buffer, adb.a_buffer[0], blockSizeIQ);
+            }
+#endif
+#ifdef USE_WOLA_FILTER
+            else if (use_wola)
+            {
+                // The band mask has already selected the sideband, so the demodulation is the real
+                // part of the filtered block.  Same reasoning as the convolution branch above.
                 arm_copy_f32(adb.iq_buf.i_buffer, adb.a_buffer[0], blockSizeIQ);
             }
 #endif

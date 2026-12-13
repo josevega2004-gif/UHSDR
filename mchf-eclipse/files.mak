@@ -94,6 +94,7 @@ drivers/audio/audio_agc.c \
 drivers/audio/audio_driver.c \
 drivers/audio/audio_filter.c \
 drivers/audio/audio_convolution.c \
+drivers/audio/audio_wola.c \
 drivers/audio/audio_nr.c \
 drivers/audio/audio_management.c \
 drivers/audio/freq_shift.c \
