@@ -671,49 +671,61 @@ The waterfall and the scope share one state machine in `drivers/ui/lcd/ui_spectr
 then draws. The question a proposal to "upgrade the waterfall FFT" has to answer is which of those four
 actually costs, because only one of them is a transform.
 
-Counted from the source at the shipping sizes (`fft_iq_len` 512, `spec_len` 256 - the default; the zoom
-paths double both):
+Counted from the source at the **shipping** sizes: `USE_DISP_480_320` (board_config.h:234) selects
+RESOLUTION_480_320, which with `USE_FFT_1024` (board_config.h:240) gives `fft_iq_len` 1024, `spec_len`
+512 and `arm_cfft_sR_f32_len512` (ui_spectrum.c:1009-1012):
 
 | step | what runs | real operations per frame |
 | --- | --- | --- |
-| 0, windowing | `UiSpectrum_FFTWindowFunction`, `arm_mult_f32` over the frame | ~256 |
-| 1, transform | `arm_cfft_f32`, 256-point complex | **~10 240** |
-| 2, magnitude | `arm_cmplx_mag_f32`, 256 bins | ~768 (2 multiply, 1 add, 1 sqrt each) |
-| 3, average | four `arm_*_f32` passes plus a clamp loop over `spec_len` | ~1 024 |
+| 0, windowing | `UiSpectrum_FFTWindowFunction`, `arm_mult_f32` over the frame | ~1 024 |
+| 1, transform | `arm_cfft_f32`, 512-point complex | **~23 040** |
+| 2, magnitude | `arm_cmplx_mag_f32`, 512 bins | ~1 536 (2 multiply, 1 add, 1 sqrt each) |
+| 3, average | four `arm_*_f32` passes over `spec_len` | ~2 048 |
 | dBm, S-meter | one `Math_log10f_fast` and a bin sum bounded by the passband | tens |
 
-So the transform is about **four fifths** of the arithmetic of a frame, and the magnitude, which is the
-intuitive suspect because it contains a square root per bin, is less than a tenth of it. Three things
+So the transform is **83 %** of the arithmetic of a frame, and the magnitude, which is the intuitive
+suspect because it contains a square root per bin, is about 5 % of it. (The 256-point case, at
+RESOLUTION_320_240, is 82 % - the ratio barely moves with size, because the transform is the only step
+that grows faster than N.) Three things
 follow, and they are the reasons not to start with the magnitude:
 
 * `arm_rfft_fast_f32` does not apply. It transforms a *real* array; the spectrum transforms complex I/Q,
   and the two inputs are only half the data, so a real transform would halve them - the wrong signal.
 * `arm_cmplx_mag_squared_f32` exists in this tree's CMSIS 1.4.5 as a separate function (the 1.5-era
   `ARM_MATH_MAG_SQUARE` macro that selects it inside `arm_cmplx_mag_f32` does not exist here, so the
-  call site would have to change), and it removes the `vsqrt` from 256 bins. That is at most a few
-  hundred operations of the ten thousand, and it is only *correct* where the consumer takes a log: the
-  caller here feeds `Math_log10f_fast`, whose `frexpf` sets the scale, so handing it a squared value
-  changes every reading on the S-meter by a factor and must be accompanied by a `*0.5` on the result.
+  call site would have to change), and it removes the `vsqrt` from 512 bins. That is at most a few
+  hundred operations of the twenty-three thousand, and it is only *correct* where the consumer takes a
+  log: the caller here feeds `Math_log10f_fast`, whose `frexpf` sets the scale, so handing it a squared
+  value changes every reading on the S-meter by a factor and must be accompanied by a `*0.5` on the
+  result.
   Worth doing only with the numbers in front of you; not worth doing first.
 * The frame *rate* is set by `ts.waterfall.speed` and `ts.scope_speed`, not by the data.
   `AudioDriver_SpectrumCopyIqBuffers()` fills the ring from the I/Q *before* the RX chain decimates it,
   so it runs at `IQ_SAMPLE_RATE`, 48 kHz (board_config.h:352), not at the 12 kHz the WOLA and the
-  demodulator use. A 512-sample frame is therefore about 10.7 ms of signal, so the ring wraps about
-  94 times a second while the waterfall asks for a line every `speed * 10` passes - the transform is
-  always glancing at a frame it can produce faster than the display draws it. The cost matters because
-  a frame is a contiguous burst inside one UI pass, not because frames are frequent.
+  demodulator use. At the shipping `fft_iq_len` of 1024 a frame is 21.3 ms of signal, so the ring would
+  wrap about 47 times a second - faster than any waterfall setting draws - while at the 320x240
+  resolution's 512 it would wrap 94 times. Either way the transform always has a fresher frame than the
+  display uses: the cost matters because a frame is a contiguous burst inside one UI pass, not because
+  frames are frequent.
 
 A cycle-accurate figure for each step has to come from the target: DWT's `CYCCNT` is what
 `WOLA_MEASURE` reads, and no host or emulator here can stand in for it - QEMU's Cortex-M4 model does
 not implement `CYCCNT` at all (it reads a constant), and its `SysTick` under `-icount` does not track
 instructions either, so an emulator figure would be precise-looking and wrong.
 
-What *is* checked, in the tree: the F4 build compiles this CMSIS 1.4.5 with `-DARM_MATH_CM4` and
-*without* `ARM_MATH_LOOPUNROLL` (Makefile:111-115), and 1.4.5's FFT kernels contain no `PLD` prefetch
-statements anywhere. So the vendor's unrolled, prefetching variant is not the one on the air; the
-loops are the plain ones. That is the one lever measurable without hardware - turning on
-`ARM_MATH_LOOPUNROLL` for the DSP library costs flash and nothing else - and it should be measured
-before any loop in the radio is rewritten by hand.
+What *is* checked, in the tree, and it removes the obvious lever: the F4 build compiles
+`basesw/mcHF/Drivers/CMSIS/DSP_Lib` (272 references in f4-files.mak), and that tree is CMSIS-DSP
+**1.4.5**, which contains **no `ARM_MATH_LOOPUNROLL` at all** - the macro exists only in the 1.5-and-later
+documentation and sources under `basesw/mcHF/Drivers/CMSIS/test/`, which is not compiled. So there is no
+unroll switch to turn on for this build: the kernels are the single plain loops 1.4.5 ships, including
+`arm_cmplx_mag_f32`, which is one non-unrolled loop for Cortex-M4/M3. An earlier draft of this section
+called enabling that macro "the one lever measurable without hardware"; that was wrong, and checking the
+source rather than the CMSIS documentation is what showed it.
+
+What that leaves is a straight-line job for the target: measure the four steps above with `CYCCNT`, and
+only then decide. The transform dominates by arithmetic, so the only changes worth measuring are the ones
+that touch it - a shorter spectrum FFT (512 instead of 1024 at `USE_FFT_1024`, at half the bin
+resolution) or a lower frame rate - and both are display-quality decisions, not free wins.
 
 ## Future source of real test samples: public WebSDR receivers
 
