@@ -141,6 +141,11 @@
 // built from frame k, whose second half is block k+1, so it cannot be finished until block k+1 exists.
 // Against 8.25 ms for the Hilbert pair and 11-15 for the convolution this is the delay the operator
 // hears, and it is the one number in this filter that got worse rather than better.
+//
+// Half of that 42.7 ms is the seam rather than the filter: frame k is there the moment block k+1 fills,
+// so block k could be handed back a hop earlier with no change to the response.  See the note in
+// audio_wola.c - removing it needs the two writers of a block to agree, and the obvious version of that
+// reconstructed at 1.6 dB.  Treat 21.3 ms as the floor this layout can reach, not 42.7 as its nature.
 // See audio_wola.h for the three numbers the design is built on.
 #define USE_WOLA_FILTER
 

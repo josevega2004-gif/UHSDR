@@ -3064,6 +3064,16 @@ is the sharpest.
   harness reads Output after Input within the same slice) and the reconstruction at that lag is 137 dB:
   the delay is a frame and the filter is exact at it. Against 8.25 ms for the Hilbert pair and 11-15 ms
   for the convolution, this is the one figure of the three filters that got worse.
+
+  **Half of it is the seam, not the filter.** Frame k exists the moment block k+1 has been filled, and
+  its first half *is* block k's finished first half, so block k could be handed back one hop earlier
+  with no change to the response: 21.3 ms is what this layout can reach. The extra hop is this module's
+  bookkeeping - `AudioDriver_WolaInput()` waits for block k+2 before it will cut frame k. Removing that
+  was attempted and reverted here: a block's two halves would then be written by two different passes,
+  and although the obvious version (a ring of finished blocks plus a "worker has got this far" counter)
+  is only a few lines, it reconstructed at 1.6 dB against the 137 dB the current seam reaches, and the
+  extra hop stands until it is redone properly. If 42.7 ms is too much on the air, this is the first
+  place to look, and it is worth a full hop.
 * **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
   5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
   300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it

@@ -34,6 +34,19 @@
  * 512 points, against 11 to 15 for the convolution filter and 8.25 for the Hilbert pair; support/digi's
  * wola_probe measures it through the seam, and this comment used to say 21 ms.
  *
+ * Of that 42.7 ms, 21.3 is the filter and 21.3 is the seam.  Frame k exists the instant block k+1 has
+ * been filled, and its first half is block k's finished first half - so block k could be queued there
+ * and there, and the extra hop here is this module's bookkeeping (Input waits for block k+2 before it
+ * will cut frame k) rather than anything a 50 % overlap-add requires.  Removing it was attempted and
+ * reverted: it is not a local change, because a block would then end up with its two halves written by
+ * two different passes (the interrupt writes the first when it cuts the frame, the worker the second
+ * when it inverts it), and Output must serve a block only once both have happened.  Done with a ring of
+ * finished blocks and a "worker has got this far" counter, the result reconstructed at 1.6 dB instead of
+ * 137 - the instrumentation showed the second half arriving with the wrong sign before the probe would
+ * have caught it, which is the one thing that makes this worth writing down.  Until it is redone
+ * properly, the extra hop is the honest cost of the simple seam, and it is the first thing to attack
+ * if 42.7 ms is too much: it is 21.3 ms for the taking, with no change to the filter's response.
+ *
  * The audio interrupt takes both transforms of each pair and the PendSV thread the inverses, which is
  * the split the convolution filter introduced: an interrupt that runs every 667 us has no room for a
  * 512-point inverse.
