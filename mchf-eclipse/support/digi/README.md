@@ -4,6 +4,9 @@ Grades the radio's own modems on a PC. Nothing in this directory is compiled int
 
 ```
 make -C support/digi test     # self checks, non zero exit on regression   (also: make digi-bench)
+make -C support/digi wola     # the WOLA RX filter: seam, sideband, passband, edges, cost, every path
+make -C support/digi wola-check # the same, graded (CI, about a second)
+make -C support/digi wola-check EXTRA_DEFS='-DWOLA_FFT_SIZE=256'  # the same at another transform size
 make -C support/digi break-rx # negative control: the real build passes, the broken one fails clean 170
 make -C support/digi rtty     # RTTY character error rate, modem looped back on itself
 make -C support/digi rtty-long  # the same matrix, eight copies of the message (one character 0.26 %)
@@ -2943,6 +2946,20 @@ Driven the way the audio interrupt drives it, i.e. in the 32-sample slices `IQ_B
 Every filter path the radio has, at the rate it actually runs at (12 kHz for 1.4k..4.0k, 24 kHz for
 5.0k, 48 kHz above), a bin-centred tone in the middle of the passband, driven in 32-sample slices:
 
+The table is a **wall-floor** measurement, and it is worth being clear about what floor. The tone is bin
+centred, its mirror is bin centred too, and `wola_make_mask()` zeroes the mirror's bins outright; the
+number that comes back is therefore leakage *within* the frame - the transform's own arithmetic, which
+in float32 is `2.6e-07`, the figure the error column also reads. It says the mask and the arithmetic are
+exact, and it does **not** say what a real signal sees.
+
+A tone that is *not* snapped to a bin, or a real tone whose mirror needs a `1/(z-1)`-like pole at DC to
+cancel (which an FFT cannot have), spreads energy across the window's sidelobes before the mask can
+remove it. Then the floor is the window's, and it is 60-80 dB rather than 140. That is what
+`make -C support/digi wola-check` grades, because it is what the operator hears: 66.8 dB at 200 Hz,
+69.2 at 400, 73.5 at 700, 79.0 at 1000 on a 2.7 kHz band, and 72-86 dB on every narrow path. Both
+numbers are true of the same filter; they answer different questions, and only the second one predicts
+what a weak signal next to a strong one will sound like.
+
 | path | passband error | rejected sideband |
 | --- | --- | --- |
 | CW 300 Hz | 3.3e-07 | -151.6 dB |
@@ -2976,10 +2993,14 @@ is the sharpest.
 
 ### Two numbers that decide whether it suits a path
 
-* **Latency is 288 samples behind its input**: 24 ms at 12 kHz, 6 ms at 48 kHz. A block is only whole
-  once its last slice has arrived, the worker inverts it on the following pass, and it is then handed
-  back as slices. Against 8.25 ms for the Hilbert pair and 11-15 ms for the convolution. This is the
-  delay of a whole SSB filter as the operator hears it.
+* **Latency is one whole frame, 512 samples**: 42.7 ms at 12 kHz, 10.7 ms at 48 kHz. This note used to
+  say 288 samples / 24 ms, which was measured through a bench that read the output at the wrong lag; the
+  bench now measures it directly and the answer is exact. Block k is cut from frame k, whose second half
+  is block k+1, so block k cannot be completed until block k+1 has been filled - a whole frame, not a
+  hop. `wola_probe` confirms it at two slice widths (the lag is short by exactly one slice, because the
+  harness reads Output after Input within the same slice) and the reconstruction at that lag is 137 dB:
+  the delay is a frame and the filter is exact at it. Against 8.25 ms for the Hilbert pair and 11-15 ms
+  for the convolution, this is the one figure of the three filters that got worse.
 * **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
   5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
   300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it
@@ -3055,6 +3076,36 @@ wola_meas_design_cyc_max       AudioDriver_WolaSetFilterPath(), RX processor hel
 ```
 
 Costs one clock read per call: measure with it on, ship with it off.
+
+#### The procedure, and what to write down
+
+None of this can be done from the host bench: DWT cycles only exist on the target. Do it in this order
+and record all of it, because a single peak figure on its own says nothing about headroom.
+
+1. Build with `WOLA_MEASURE` and `CONVOLUTION_MEASURE` both defined, so one radio gives both filters'
+   numbers. Ship with both off.
+2. Select a 2.7k SSB path, USB. The peak counters are cleared on `AudioDriver_WolaReset()`, so the
+   figures belong to one path selection - change path and they start again.
+3. With the RX processor **held off** (the same way `CONVOLUTION_MEASURE` is used), read
+   `wola_meas_design_cyc_max`. This is the hole in what you hear when the operator changes filter, and
+   it is the one figure that is paid all at once.
+4. With a steady signal on the air, read `wola_meas_isrin_cyc_max`, `wola_meas_isrout_cyc_max` and
+   `wola_meas_worker_cyc_max` over several minutes, not one reading. Growth in the peak over time is
+   the thing to look for; a stable peak is the number to record.
+5. Read the same five globals for `CONVOLUTION_MEASURE` on the same path, and the Hilbert pair's cost
+   from the audio ISR's own timing, so the three filters are compared on one radio.
+
+The budget for step 4: the audio interrupt runs every **667 us** (8 samples at 12 kHz), and the
+interrupt's two ends must fit inside that with room for everything else it does - the demodulator, AGC,
+the spectrum ring buffer. At 168 MHz, 667 us is **112 000 cycles**. Treat `isrin + isrout` above about
+**20 % of that (22 000 cycles)** as a problem, and a worker pass above one interrupt period
+(**11 200 cycles**) as a real one: the worker runs in PendSV, and a pass longer than the interrupt
+period means it is always behind, which the seam covers for by handing back silence.
+
+These thresholds are a starting judgement, not a measurement - the same standing instruction as at the
+top of this file. What is solid is the host arithmetic: 323 operations per audio sample for the WOLA
+against 796 for the Hilbert pair (`make -C support/digi wola-check`), which is why the WOLA is expected
+to win in the interrupt and is the claim step 4 exists to confirm or refute.
 
 ## The streaming SITOR-B receiver, rewritten around what the mode actually gives away
 

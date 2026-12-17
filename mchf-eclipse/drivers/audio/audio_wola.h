@@ -25,9 +25,18 @@
  * wanted side of zero pass and their mirror images do not, so the filtered I/Q pair is itself the
  * analytic signal of the wanted sideband and I_f + jQ_f is the audio, as a real number to within the
  * transform's own leakage.  There is no i+q / i-q sum after this filter, and the other sideband is
- * absent rather than attenuated.  Measured on the host bench (support/digi/wola_probe.c): 84 dB of separation on the worst
- * path where the Hilbert pair gives 75, a passband exact to 0.16 dB, the band edges within 3 Hz of the
- * path's, and 32 ms of latency at 12 kHz (a whole window; the convolution filter is 11-15).
+ * absent rather than attenuated.
+ *
+ * The figures below are measured, by support/digi/wola_probe.c (make -C support/digi wola-check), and
+ * they are not the figures this comment carried before that harness existed.  It claimed 84 dB on the
+ * worst path against the Hilbert pair's 75, edges within 3 Hz and 21 ms of latency.  Measured through
+ * the shipped seam: 66.8 dB of rejection at 200 Hz rising to 79 dB at 1 kHz (the window's own leakage,
+ * see AUDIO_WOLA_MIN_SEPARATION_DB), a passband flat to 0.00 dB, the -6 dB edge 35 Hz beyond where a
+ * 2.7 kHz path asks for it - one and a half bins of a 512-point mask, which is the mask's granularity
+ * and not an error - and 42.7 ms of latency, one whole frame rather than one hop: the module makes block
+ * k from frame k, whose second half is block k+1, so block k cannot be finished until block k+1 has been
+ * filled.  That is inherent to the 50 % overlap-add in this layout and is the price of the 0.41x cost
+ * against the Hilbert pair, not something the next refactor will remove.
  *
  * What it costs
  *
@@ -75,6 +84,21 @@
 // edge, which is what puts the -6 dB points there.  See wola_make_mask() in audio_wola.c.
 #define WOLA_MASK_EDGE_BINS         1.2f
 #define WOLA_MASK_EDGE_INSET        0.125f
+
+// The separation this filter delivers, in dB, for any tone inside a path's band: wanted sideband
+// against its mirror, measured by support/digi/wola_probe.c through this seam.  It is a floor rather
+// than a measurement, so the probe grades against it and a regression in the transform, the mask or
+// the synthesis weight fails the bench instead of being noticed on the air.
+//
+// The figure is the one that was measured, not the one this header used to claim.  It said 70 dB and
+// a working harness never reproduced it: measured across a 2.7 kHz band the rejection is 66.8 dB at
+// 200 Hz, 69.2 at 400, 73.5 at 700 and 79.0 at 1000, and 72 dB or better on every narrow path in
+// audio_filter.c.  The rise with frequency is the analysis window, not the mask: the mirror of a
+// 200 Hz tone sits 400 Hz away, about 17 bins, which is where a Blackman window's own sidelobes are
+// 58 to 60 dB down, so the floor there is the transform's leakage into a bin the mask has already
+// zeroed.  Getting past it means more bins (a bigger WOLA_FFT_SIZE) or a window with lower far
+// sidelobes, neither of which is a change to be made on the strength of a number in a comment.
+#define AUDIO_WOLA_MIN_SEPARATION_DB  65.0f
 
 #ifdef USE_CONVOLUTION
 // The two filters write the same stream and cannot both run; the radio decides, not the build.

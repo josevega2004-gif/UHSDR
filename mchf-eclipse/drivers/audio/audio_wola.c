@@ -29,10 +29,14 @@
  * chosen by the sign of the band AudioDriver_WolaSetFilterPath() is given.
  *
  * A block's audio needs the transform above it and the one below it, so the block is handed back one
- * window after it arrived - 21 ms at 12 kHz with 512 points, against 11 to 15 for the convolution
- * filter and 8.25 for the Hilbert pair.  The audio interrupt takes both transforms of each pair and
- * the PendSV thread the inverses, which is the split the convolution filter introduced: an interrupt
- * that runs every 667 us has no room for a 512-point inverse.
+ * whole frame after it arrived, not one hop: block k is made from frame k, whose second half is block
+ * k+1, so block k cannot be finished until block k+1 has been filled.  That is 42.7 ms at 12 kHz with
+ * 512 points, against 11 to 15 for the convolution filter and 8.25 for the Hilbert pair; support/digi's
+ * wola_probe measures it through the seam, and this comment used to say 21 ms.
+ *
+ * The audio interrupt takes both transforms of each pair and the PendSV thread the inverses, which is
+ * the split the convolution filter introduced: an interrupt that runs every 667 us has no room for a
+ * 512-point inverse.
  */
 
 // Common
@@ -119,6 +123,16 @@ void AudioDriver_WolaReset(void)
     arm_fill_f32(0.0f, wola_raw[0], 6 * WOLA_HOP);
     arm_fill_f32(0.0f, wola_tail, 2 * WOLA_HOP);
     arm_fill_f32(0.0f, wola_out, 2 * WOLA_HOP);
+#ifdef WOLA_MEASURE
+    // The peaks belong to one filter path, and a measurement build is read by a person who selects a
+    // path and then reads the counters.  Without this the peak of a 10 kHz path chosen a minute ago is
+    // still standing and is read back as the figure for the 2.7k one, with nothing to show it moved.
+    wola_meas_isrin_cyc_max   = 0;
+    wola_meas_isrout_cyc_max  = 0;
+    wola_meas_worker_cyc_max  = 0;
+    wola_meas_worker_cyc_last = 0;
+    wola_meas_design_cyc_max  = 0;
+#endif
     profilePrimaskRestore(primask);
 }
 

@@ -252,6 +252,16 @@ oracle-check:
 	@node capture/decode_oracle.js --self-test
 	@python3 capture/websdr_capture.py --self-test
 
+# What the WOLA RX filter (drivers/audio/audio_wola.c) does, through its own seam: the delay, the
+# sideband separation against the Hilbert pair the radio runs today, the passband, the band edges,
+# the arithmetic per sample and every CW/SSB path in the radio's table.  `wola-check` grades the
+# same run.  Needs no radio and no ARM toolchain.
+wola: wola_probe
+	@./wola_probe
+
+wola-check: wola_probe
+	@./wola_probe --quiet
+
 # is the opposite-sideband leak a constant or a curve across the passband, and how many complex
 # taps on the conjugate branch would it take to flatten it. Least-squares ceilings, no estimator:
 # see iqi.c for what the numbers are allowed to mean. Needs no radio and no ARM toolchain.
@@ -400,7 +410,7 @@ fixture-check:
 	@python3 fixture_check.py
 
 clean:
-	rm -f digi_bench digi_bench-break-rx convolution_probe *.o *.d *.wav *.pgm .convolution_defs filter_paths.gen.c
+	rm -f digi_bench digi_bench-break-rx convolution_probe wola_probe *.o *.d *.wav *.pgm .convolution_defs .wola_defs filter_paths.gen.c
 # fixtures/ is untouched on purpose: the on air recording is tracked, not a build product
 
 # The convolution probe compiles drivers/audio/audio_convolution.c as *text*, because the arrays that
@@ -470,6 +480,40 @@ convolution_probe.o: convolution_probe.c $(LIBDIR)/audio_convolution.c $(LIBDIR)
 convolution_fft.o: convolution_fft.c $(SHIM)/arm_const_structs.h
 	$(CC) $(CFLAGS) $(CONV_INC) -c -o $@ convolution_fft.c
 
+# The WOLA probe, the same arrangement as the convolution one: drivers/audio/audio_wola.c compiled in
+# as text (its buffers are file static), against the real filter path table, and the host transform.
+# Its switches come from the real audio_wola.h - WOLA_FFT_SIZE and everything derived from it - so the
+# tables below are the shipping geometry's, and -DUSE_WOLA_FILTER is what exposes the seam at all.
+WOLA_DEFS  = -DUSE_WOLA_FILTER -D__IO=volatile
+# The geometry is a build choice too (audio_wola.h: "Halve the size if the processor needs it"), and a
+# measurement from an object compiled with yesterday's size is worse than none, so it is stamped the
+# same way the convolution geometry is.  The stamp on its own is not enough: it forces a rebuild but
+# carries no flags, so before this line existed EXTRA_DEFS='-DWOLA_FFT_SIZE=256' rebuilt the probe and
+# then compiled it at 512 - a bench that printed the same tables twice and looked like an answer.
+# Appending it here is what CONV_DEFS does above, and for the same reason.
+WOLA_DEFS  += $(EXTRA_DEFS)
+WOLA_STAMP  = .wola_defs
+_wola_want := $(strip $(EXTRA_DEFS))
+_wola_have := $(strip $(file < $(WOLA_STAMP)))
+ifneq ($(_wola_want),$(_wola_have))
+$(file >$(WOLA_STAMP),$(_wola_want))
+endif
+$(WOLA_STAMP):
+	@printf '%s\n' '$(_wola_want)' > $@
+WOLA_INC   = $(CONV_INC)
+
+wola_probe: wola_probe.o convolution_fft.o filter_paths.o $(FILTER_TABLE_OBJS)
+	$(CC) $(LINKFLAGS) -o $@ $^ -lm
+
+# Listed out for the same reason convolution_probe.o is: audio_wola.c is compiled in as text and
+# audio_wola.h carries the size and the separation floor the probe grades against, so a change to
+# either has to rebuild the probe rather than leave it testing a stale copy.
+wola_probe.o: wola_probe.c $(LIBDIR)/audio_wola.c $(LIBDIR)/audio_wola.h \
+        $(LIBDIR)/audio_filter.c $(LIBDIR)/audio_filter.h $(LIBDIR)/audio_driver.h \
+        $(LIBDIR)/filters/filters.h ../../hardware/uhsdr_demod_modes.h \
+        $(SHIM)/uhsdr_board.h $(SHIM)/arm_math.h $(SHIM)/arm_const_structs.h $(WOLA_STAMP)
+	$(CC) $(CFLAGS) $(DEFINES) $(WOLA_DEFS) $(WOLA_INC) -c -o $@ wola_probe.c
+
 # A nonzero exit on its own proves nothing, so the probe says which of its checks it failed on: the
 # partitioned pipeline has to reproduce a plain complex FIR over the same taps, and the sideband
 # separation it measures has to be at least the one the 199-tap Hilbert pair gives today.
@@ -491,6 +535,7 @@ convolution-check: convolution_probe
 # probe's, and sitor_rx.o's) stay, because they also say which files are compiled as text and which
 # switches have to be re-run.
 ALL_DEPS = $(BENCH_OBJS:.o=.d) $(FW_OBJS:.o=.d) digi_bench.break-rx.d \
+           wola_probe.d \
            convolution_probe.d convolution_fft.d filter_paths.d \
            $(FILTER_TABLE_OBJS:.o=.d)
 -include $(ALL_DEPS)
