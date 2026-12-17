@@ -100,6 +100,20 @@
 // sidelobes, neither of which is a change to be made on the strength of a number in a comment.
 #define AUDIO_WOLA_MIN_SEPARATION_DB  65.0f
 
+/*
+ * Portability, checked rather than assumed (2026-02).  This filter exists on F4 today and the H7 is a
+ * later target, and the two builds do NOT compile the same CMSIS-DSP:
+ *
+ *   F4   basesw/mcHF/Drivers/CMSIS/DSP_Lib   1.4.5
+ *   F7   basesw/ovi40/Drivers/CMSIS/DSP_Lib  1.4.5   (same API)
+ *   H7   basesw/ovi40-h7/Drivers/CMSIS/DSP   1.5.1
+ *
+ * The three symbols this file uses - arm_cfft_sR_f32_len<size>, arm_cmplx_mag_f32 and
+ * arm_cmplx_mult_cmplx_f32 - have the same names and signatures in both versions, so nothing here has
+ * to change to build for the H7.  What does change with the version is the arithmetic inside the
+ * transform, so any figure measured on F4 has to be measured again on the H7 rather than scaled by the
+ * clock: it is a different library, not the same one faster.
+ */
 #ifdef USE_CONVOLUTION
 // The two filters write the same stream and cannot both run; the radio decides, not the build.
 #define WOLA_COEXISTS_WITH_CONVOLUTION  1
