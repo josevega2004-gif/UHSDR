@@ -120,6 +120,21 @@ typedef struct
 static const long T_START = 2 * WOLA_HOP;
 static const long T_END   = 4 * WOLA_HOP;
 
+// The real-tone correlation window, in samples: half a second at 12 kHz.  Two properties the mirror
+// measurement needs.  First, every integer-hz tone completes a whole number of cycles of twice its
+// frequency over it (2*hz*N/12000 an integer), so the tone's own leakage cancels in the mirror
+// correlation identically - which is what makes the figure the filter's and not the window's.  6000
+// is the least window with that property for every path centre in audio_filter.c's table: 1412,
+// 1562 and 1712 Hz need multiples of 1500, 1125 and 1875 Hz multiples of 16, and the least common
+// multiple is 6000.  Second, it must end clear of the seam's wind-down, which check_seam measures;
+// at 6000 it ends four thousand samples before it.  The run is 24 frames; at the shipped 512 that is
+// a second of signal and the window fits with room.  At other transform sizes the run must be
+// lengthened to keep the window whole - the 256-point figures in uhsdr_board_config.h were measured
+// with the run held at 12288 samples for that reason - and the shipped bench grades 512.
+// See wola_analytic() for what a window
+// without these properties published.
+#define WOLA_ANALYSIS_WINDOW 6000
+
 static void wola_run(wola_signal_t sig, long n, float32_t width, float32_t offset,
                      bool lsb, float32_t rate, wola_run_t* run)
 {
@@ -371,6 +386,65 @@ static void check_seam(void)
     {
         ok("the open band reconstructs");
     }
+
+    // The real-tone window has to sit in settled audio.  The seam wants one frame more than a run
+    // carries, so the output winds down near the end of the signal, and a correlation window that
+    // reaches into the wind-down measures the wind-down, not the filter - which is how the figures
+    // this file used to publish came to be the harness's.  Find where the settling ends and grade
+    // that the analysis window ends before it.  The flatness test is a percent, not a permille:
+    // the synthesis leaves a small ripple in the envelope at the smaller transform sizes (measured
+    // 0.12 % at 256), while the wind-down is a deviation of ten and more - the envelope goes to
+    // silence and overshoots by a tenth - so a percent tells the two apart cleanly at every size.
+    {
+        const long n = 24 * WOLA_FFT_SIZE;
+        g_tone_hz = 400.0;
+        g_tone_amp = 1.0;
+        g_tone_analytic = false;
+        wola_run_t run;
+        wola_run(tone_signal, n, 2700.0f, 0.0f, false, 12000.0f, &run);
+        const long D = (long) WOLA_FFT_SIZE - (long) wola_slice;
+        const long t0 = 4 * WOLA_HOP;
+        double wmin = 1e300, wmax = -1e300;
+        for (long t = t0; t < t0 + WOLA_ANALYSIS_WINDOW; t++)
+        {
+            const long at = T_START + t + D;
+            if (at + 1 >= run.n)
+            {
+                break;
+            }
+            const double m = hypot(run.out_i[at], run.out_q[at]);
+            if (m < wmin) wmin = m;
+            if (m > wmax) wmax = m;
+        }
+        long wind = -1;
+        for (long t = t0 + WOLA_ANALYSIS_WINDOW; t < n; t++)
+        {
+            const long at = T_START + t + D;
+            if (at + 1 >= run.n)
+            {
+                break;
+            }
+            const double m = hypot(run.out_i[at], run.out_q[at]);
+            if (m > 1.01 * wmax || m < 0.99 * wmin)
+            {
+                wind = t;
+                break;
+            }
+        }
+        wola_run_free(&run);
+        printf("  real-tone window   : t=%ld..%ld, envelope %.6f..%.6f, wind-down from t=%ld\n",
+               (long) t0, (long) (t0 + WOLA_ANALYSIS_WINDOW - 1), wmin, wmax, wind);
+        if (wmax / wmin > 1.01)
+        {
+            printf("FAIL  the analysis window is not settled audio: its envelope is %.6f..%.6f, "
+                   "not flat\n", wmin, wmax);
+            failures++;
+        }
+        else
+        {
+            ok("the real-tone window sits in settled audio, clear of the seam's wind-down");
+        }
+    }
 }
 
 /* ---------------------------------------------------------------- 2. the sideband, both ways */
@@ -447,9 +521,23 @@ static analytic_t wola_analytic(double hz, float32_t width, float32_t offset, bo
     // The seam answers one frame late and the harness reads Output after Input within a slice, so the
     // output that lines up with signal position t sits a slice short of the frame.
     const long D = (long) WOLA_FFT_SIZE - (long) wola_slice;
+    // The window is WOLA_ANALYSIS_WINDOW, and it has to be what it is: the mirror correlation must
+    // see nothing but the filter's own mirror, and two things got in the way before.  The wanted
+    // tone's own leakage sits at twice the tone and cancels in that correlation only over a whole
+    // number of its cycles - 2*hz*N/12000 an integer - and the old window (24*WOLA_FFT_SIZE -
+    // 8*WOLA_HOP = 10240) cancelled nothing for most tones: 2*200*10240/12000 = 341.33, leaving a
+    // Dirichlet residual no mask can remove.  And the seam's output winds down over roughly the
+    // last 1200 samples of a run - the exact position moves with the slice alignment, and
+    // check_seam measures it where it is - and the old window ran to t = 11263, into it.  The
+    // figures this file
+    // published before both were fixed - 66.8 dB at 200 Hz rising to 79.0 at 1 kHz - were that sum
+    // on this column, and on the pair's column the residual alone, which reproduced to 0.1 dB
+    // (convolution_probe.c section 8b).  What the filter actually does: 89.8 dB at 200 Hz, 137-140
+    // at 400 to 1000, the last at the float32 arithmetic floor.
+    const long win = WOLA_ANALYSIS_WINDOW;
     double wr = 0.0, wi = 0.0, mr = 0.0, mi = 0.0;
     long c = 0;
-    for (long t = 4 * WOLA_HOP; t < n - 4 * WOLA_HOP; t++)
+    for (long t = 4 * WOLA_HOP; t < 4 * WOLA_HOP + win; t++)
     {
         const long at = T_START + t + D;
         if (at + 1 >= run.n)
@@ -489,9 +577,15 @@ static analytic_t hilbert_analytic(double hz, bool lsb)
     memset(z, 0, sizeof(double) * (size_t) n);
     hilbert_run(x, x, n, true, z);      // the difference of the two paths is the quadrature
 
+    // Half a second of settled output, as in wola_analytic(): every integer-hz tone cancels its own
+    // leakage into the mirror correlation identically over it.  The pair is a plain FIR with no seam,
+    // so only that condition binds here; its old window (9104) left 2*200*9104/12000 = 303.47 - not a
+    // whole number - and published 60.1 dB at 200 Hz for a pair that separates by 83.7.
+    const long settle = 8 * IQ_RX_NUM_TAPS_HI;
+    const long win = WOLA_ANALYSIS_WINDOW;
     double wr = 0.0, wi = 0.0, mr = 0.0, mi = 0.0;
     long c = 0;
-    for (long t = 8 * IQ_RX_NUM_TAPS_HI; t < n - 8 * IQ_RX_NUM_TAPS_HI; t++)
+    for (long t = settle; t < settle + win; t++)
     {
         const double p = 2.0 * M_PI * fmod(hz * (double) t, 12000.0) / 12000.0;
         // i+q and i-q are the two paths; the pair is i = sum, q = difference

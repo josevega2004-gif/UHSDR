@@ -147,8 +147,9 @@
 // Measured at 256/512/1024 the seam answers exactly WOLA_FFT_SIZE less one slice late at every size -
 // the delay tracks the window, and an attempt to serve a block a hop earlier reconstructed at 1.6 dB
 // because the block it served was missing half its samples.  The only lever is the FFT size itself:
-// 256 would halve the delay to 21.3 ms at 59.8 dB of sideband separation, below the 65 dB claimed.
-// See audio_wola.h for the three numbers the design is built on.
+// 256 would halve the delay to 21.3 ms, at 77.9 dB of sideband separation at the worst point - above
+// the 65 dB floor, but 11.9 dB short of what 512 delivers there, with a -6 dB edge 1.9 bins out
+// instead of 1.5.  See audio_wola.h for the three numbers the design is built on.
 #define USE_WOLA_FILTER
 
 // The transform WOLA uses, in complex points.  This is the one dial between cost and edge resolution:
@@ -157,8 +158,11 @@
 // of the arithmetic and doubles the granularity.  At 12 kHz, 512 gives 23.4 Hz bins and 256 gives 46.9.
 // Measured by support/digi/wola_probe (make -C support/digi wola-check): 323.09 arithmetic operations
 // per audio sample at 512, 290.34 at 256, against 796 for the Hilbert pair - so 10 % less arithmetic,
-// against 7.0 dB less sideband rejection on a 2.7 kHz band (66.8 dB at 200 Hz, the worst point, falling
-// to 59.8) and a -6 dB edge 1.9 bins out instead of 1.5.  That is a poor trade and the reason the size
+// against less sideband rejection on a 2.7 kHz band: the worst point falls from 89.8 dB (512) to 77.9
+// (256), and at 400 Hz the gap is 47 dB, because 512 is there at the float32 arithmetic floor and 256
+// is not - plus a -6 dB edge 1.9 bins out instead of 1.5.  Both sizes were re-measured after the
+// harness's correlation window was fixed; the 66.8/59.8 pair this comment used to carry was the
+// window's, not the filters'.  That is a poor trade and the reason the size
 // stays at 512; it is worth revisiting only on a processor that cannot afford the 33 operations.
 //
 // Measured across every filter path, a bin-centred tone in the passband: 512 and 256 are

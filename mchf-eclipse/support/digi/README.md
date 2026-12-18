@@ -2089,9 +2089,10 @@ pair's 76-86 dB is its own. One provenance note, because it contradicts a publis
 real-tone column for the pair (60.1-80.8 dB on these same tones) is not a measurement of the pair. Its
 correlation window is not a whole number of cycles of these tones, and running the same pair through
 that window reproduces those numbers to 0.1 dB - they are the window's own crosstalk floor, the wanted
-tone's leakage at twice its frequency into the mirror correlation. The same arithmetic puts wola-check's
-WOLA column within 1-5 dB of its window's floor at every tone, so those figures (66.8-79.0) carry the
-same caveat, though that column has not been reproduced line by line the way the pair's has. The pair's
+tone's leakage at twice its frequency into the mirror correlation. wola-check's
+WOLA column (66.8-79.0) carried the same window defect plus one more - the seam's wind-down, which
+the old window reached into - and both are fixed in the harness now; the WOLA chapter carries the
+filter's own numbers, 89.8 rising to 137-140. The pair's
 true operator-heard column is the one above; section 8b's comments in the probe carry the derivation.
 
 The op counts are steady state, and that is what the CPU row multiplies. The probe's own run averages read
@@ -3064,10 +3065,16 @@ exact, and it does **not** say what a real signal sees.
 A tone that is *not* snapped to a bin, or a real tone whose mirror needs a `1/(z-1)`-like pole at DC to
 cancel (which an FFT cannot have), spreads energy across the window's sidelobes before the mask can
 remove it. Then the floor is the window's, and it is 60-80 dB rather than 140. That is what
-`make -C support/digi wola-check` grades, because it is what the operator hears: 66.8 dB at 200 Hz,
-69.2 at 400, 73.5 at 700, 79.0 at 1000 on a 2.7 kHz band, and 72-86 dB on every narrow path. Both
-numbers are true of the same filter; they answer different questions, and only the second one predicts
-what a weak signal next to a strong one will sound like.
+`make -C support/digi wola-check` grades, because it is what the operator hears: 89.8 dB at 200 Hz,
+137.3 at 400, 139.9 at 700, 137.4 at 1000 on a 2.7 kHz band, and 133 dB or better on every path in
+audio_filter.c's table, the 400-1000 figures sitting at the float32 arithmetic floor. Both numbers
+are true of the same filter; they answer different questions, and only the second one predicts what
+a weak signal next to a strong one will sound like. A provenance note, because the figures this
+paragraph used to carry (66.8 rising to 79.0) were the harness's, not the filter's: its correlation
+window was neither a whole number of cycles of twice the tone nor clear of the seam's wind-down, and
+it measured that sum. The harness is fixed - half a second of settled output, the window's validity
+graded in the bench - and the filter's own numbers are the ones above; wola_probe.c's comments carry
+the derivation.
 
 | path | passband error | rejected sideband |
 | --- | --- | --- |

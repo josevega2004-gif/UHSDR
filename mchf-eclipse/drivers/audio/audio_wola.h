@@ -30,8 +30,9 @@
  * The figures below are measured, by support/digi/wola_probe.c (make -C support/digi wola-check), and
  * they are not the figures this comment carried before that harness existed.  It claimed 84 dB on the
  * worst path against the Hilbert pair's 75, edges within 3 Hz and 21 ms of latency.  Measured through
- * the shipped seam: 66.8 dB of rejection at 200 Hz rising to 79 dB at 1 kHz (the window's own leakage,
- * see AUDIO_WOLA_MIN_SEPARATION_DB), a passband flat to 0.00 dB, the -6 dB edge 35 Hz beyond where a
+ * the shipped seam: 89.8 dB of rejection at 200 Hz, 137-140 dB from 400 Hz to 1 kHz - the last at
+ * the float32 arithmetic floor, which is as exact as a transform gets (see
+ * AUDIO_WOLA_MIN_SEPARATION_DB), a passband flat to 0.00 dB, the -6 dB edge 35 Hz beyond where a
  * 2.7 kHz path asks for it - one and a half bins of a 512-point mask, which is the mask's granularity
  * and not an error - and 42.7 ms of latency, one whole frame rather than one hop: the module makes block
  * k from frame k, whose second half is block k+1, so block k cannot be finished until block k+1 has been
@@ -90,14 +91,16 @@
 // than a measurement, so the probe grades against it and a regression in the transform, the mask or
 // the synthesis weight fails the bench instead of being noticed on the air.
 //
-// The figure is the one that was measured, not the one this header used to claim.  It said 70 dB and
-// a working harness never reproduced it: measured across a 2.7 kHz band the rejection is 66.8 dB at
-// 200 Hz, 69.2 at 400, 73.5 at 700 and 79.0 at 1000, and 72 dB or better on every narrow path in
-// audio_filter.c.  The rise with frequency is the analysis window, not the mask: the mirror of a
-// 200 Hz tone sits 400 Hz away, about 17 bins, which is where a Blackman window's own sidelobes are
-// 58 to 60 dB down, so the floor there is the transform's leakage into a bin the mask has already
-// zeroed.  Getting past it means more bins (a bigger WOLA_FFT_SIZE) or a window with lower far
-// sidelobes, neither of which is a change to be made on the strength of a number in a comment.
+// The figure is the one that was measured, not the one this header used to claim.  It said 70 dB, and
+// the harness that replaced it first reported 66.8 dB at 200 Hz rising to 79.0 at 1 kHz - but those
+// were the harness's own windows, not the filter's: its correlation window was neither a whole
+// number of cycles of twice the tone (leaving a Dirichlet residual no mask can remove) nor clear of
+// the seam's wind-down, and it measured that sum.  Fixed - half a second of settled output, whole
+// cycles of twice every tone, the window's validity graded in the bench - the same harness measures
+// 89.8 dB at 200 Hz, 137.3 at 400, 139.9 at 700, 137.4 at 1000, and 133 dB or better on every path
+// in audio_filter.c's table, the very top rows reading at the bench's own noise floor.  The 65 dB
+// below is kept where it is: it is a regression floor, not the measurement, and the margin is what a
+// floor wants across targets that do not compile the same CMSIS.
 #define AUDIO_WOLA_MIN_SEPARATION_DB  65.0f
 
 /*
