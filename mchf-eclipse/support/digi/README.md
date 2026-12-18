@@ -2067,6 +2067,33 @@ putting one complex tone through each path at the 2.7 kHz / 12 kHz filter path:
 | static RAM the module adds | **54 KiB** | none, the tables live in flash |
 | flash | +44,320 bytes, 41,296 of them the minimum phase design and the 4096-point transform it uses | - |
 
+The table above grades both filters with a complex tone - one frequency at a time, which is how a sweep
+works. An operator's radio is fed something else: a real station arrives as a real tone, I alone, Q
+zero, and a real tone is half its amplitude on each side of zero. The filter's job is to keep one half
+and remove the other, and what survives of the removed half is the image - the station they did not
+tune to, under the one they did. Section 8b of the probe measures that ratio directly, on the definition,
+the tone frequencies and the paths wola-check grades WOLA by, over a window that is a whole number of
+cycles of every tone, so neither side can contaminate the other:
+
+| real tone | convolution, USB / LSB | Hilbert pair |
+|---|---|---|
+| 200 Hz, SSB 2.7k | 110.4 / 110.4 dB | 83.7 dB |
+| 400 Hz, SSB 2.7k | 110.5 / 110.4 | 76.3 |
+| 700 Hz, SSB 2.7k | 110.4 / 110.5 | 81.6 |
+| 1000 Hz, SSB 2.7k | 110.6 / 110.5 | 85.5 |
+| 700 Hz, CW 300 at 750 pitch | 110.3 | 81.6 |
+
+Worst over every row: 110.3 dB. The convolution filter's rejection comes from its design, so it does not
+care where the tone sits - the real-tone column is the complex-tone column, to a tenth of a dB. The
+pair's 76-86 dB is its own. One provenance note, because it contradicts a published figure: wola-check's
+real-tone column for the pair (60.1-80.8 dB on these same tones) is not a measurement of the pair. Its
+correlation window is not a whole number of cycles of these tones, and running the same pair through
+that window reproduces those numbers to 0.1 dB - they are the window's own crosstalk floor, the wanted
+tone's leakage at twice its frequency into the mirror correlation. The same arithmetic puts wola-check's
+WOLA column within 1-5 dB of its window's floor at every tone, so those figures (66.8-79.0) carry the
+same caveat, though that column has not been reproduced line by line the way the pair's has. The pair's
+true operator-heard column is the one above; section 8b's comments in the probe carry the derivation.
+
 The op counts are steady state, and that is what the CPU row multiplies. The probe's own run averages read
 372 and 786, which is what its counter prints when it is asked: the convolution run divides four blocks of
 tail flush by the stream length (+16 per sample) and the pair run includes the first 199 samples, in which
