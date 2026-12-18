@@ -37,6 +37,10 @@
 #ifdef USE_OLIVIA_PROCESSOR
 #include "../../digi/olivia_rx.h" // OL_RX_BASE_HZ and OL_RX_SPACING_HZ, for the mode markers
 #endif
+
+#ifdef SPECTRUM_MEASURE
+#include "profiling.h"             // profileCycleCount_get, the DWT cycle counter WOLA_MEASURE uses
+#endif
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -204,6 +208,32 @@ SpectrumDisplay  __MCHF_SPECIALMEM       sd;
  * them once per drawn line, which is a rate the main loop has headroom for. */
 static uint8_t  waterfall_mem[(WATERFALL_HEIGHT+10)*256];       // circular buffer used for storing waterfall data
 static uint32_t waterfall_frequencies[WATERFALL_HEIGHT+10];     // centre frequency of each stored line
+
+#ifdef SPECTRUM_MEASURE
+/* What one spectrum frame costs on the real hardware, in DWT cycles - the same question WOLA_MEASURE
+ * asks of the audio filter. UiSpectrum_RedrawSpectrum() spreads a frame over UI passes as a state
+ * machine (0: ring copy + window, 1: the FFT, 2: magnitudes, 3: the averaging path and dBm), so each
+ * step gets its own peak, and the FFT a "last" as well: the decision the measurement exists for -
+ * frame rate against FFT size - is made by comparing spec_meas_fft_cyc_max with the sum of the other
+ * three, which is why the transform's share is the number to watch and not any single step in
+ * isolation. Peaks are since boot; there is no reset event, a filter path has one and a display
+ * frame does not. Build with -DSPECTRUM_MEASURE in CONFIGFLAGS, read the counters on the radio,
+ * ship without it: the cost when off is three empty macros. */
+volatile uint32_t spec_meas_win_cyc_max;     // state 0: ring copy + window function
+volatile uint32_t spec_meas_fft_cyc_max;     // state 1: arm_cfft_f32, the transform
+volatile uint32_t spec_meas_mag_cyc_max;     // state 2: arm_cmplx_mag_f32
+volatile uint32_t spec_meas_avg_cyc_max;     // state 3: averaging passes + UiSpectrum_CalculateDBm
+volatile uint32_t spec_meas_fft_cyc_last;    // the most recent FFT pass
+
+static uint32_t spec_meas_t0;
+#define SPEC_MEAS_START()        spec_meas_t0 = profileCycleCount_get()
+#define SPEC_MEAS_PEAK(var)      do { const uint32_t d = profileCycleCount_get() - spec_meas_t0; if (d > (var)) { (var) = d; } } while (0)
+#define SPEC_MEAS_FFT_LAST()     spec_meas_fft_cyc_last = profileCycleCount_get() - spec_meas_t0
+#else
+#define SPEC_MEAS_START()
+#define SPEC_MEAS_PEAK(var)
+#define SPEC_MEAS_FFT_LAST()
+#endif
 // this data structure is now located in the Core Connected Memory of the STM32F4
 // this is highly hardware specific code. This data structure nicely fills the 64k with roughly 60k.
 // If this data structure is being changed,  be aware of the 64k limit. See linker script arm-gcc-link.ld
@@ -1586,6 +1616,7 @@ static void UiSpectrum_RedrawSpectrum()
     switch(sd.state)
     {
     case 0:
+        SPEC_MEAS_START();
         sd.reading_ringbuffer = true;
         __DSB();
         // we make sure the interrupt sees this variable value by ensure all memory operations have been done
@@ -1607,18 +1638,24 @@ static void UiSpectrum_RedrawSpectrum()
     	// for the SNAP carrier function
     	UiSpectrum_FFTWindowFunction(FFT_WINDOW_HANN);
 
+        SPEC_MEAS_PEAK(spec_meas_win_cyc_max);
         sd.state++;
         break;
     case 1:		// Do FFT and calculate complex magnitude
     {
+        SPEC_MEAS_START();
         arm_cfft_f32(sd.cfft_instance, sd.FFT_Samples,0,1);	// Do FFT
+        SPEC_MEAS_PEAK(spec_meas_fft_cyc_max);
+        SPEC_MEAS_FFT_LAST();
         sd.state++;
         break;
     }
     case 2:
     {
+        SPEC_MEAS_START();
         // Calculate magnitude
         arm_cmplx_mag_f32( sd.FFT_Samples, sd.FFT_MagData ,sd.spec_len);
+        SPEC_MEAS_PEAK(spec_meas_mag_cyc_max);
         // FIXME:
 
         // just for debugging purposes
@@ -1662,6 +1699,7 @@ static void UiSpectrum_RedrawSpectrum()
     //  Low-pass filter amplitude magnitude data
     case 3:
     {
+    	SPEC_MEAS_START();
     	float32_t filt_factor = 1/(float)ts.spectrum_filter;		// use stored filter setting inverted to allow multiplication
         arm_scale_f32(sd.FFT_AVGData, filt_factor, sd.FFT_Samples, sd.spec_len);	// get scaled version of previous data
         arm_sub_f32(sd.FFT_AVGData, sd.FFT_Samples, sd.FFT_AVGData, sd.spec_len);	// subtract scaled information from old, average data
@@ -1677,6 +1715,7 @@ static void UiSpectrum_RedrawSpectrum()
         }
 
         UiSpectrum_CalculateDBm();
+        SPEC_MEAS_PEAK(spec_meas_avg_cyc_max);
 
         if (is_RedrawActive)
         {   //continue if there is no objection to display spectrum or waterfall

@@ -275,6 +275,17 @@ typedef struct SpectrumDisplay
 // Spectrum display
 extern SpectrumDisplay      sd;
 
+#ifdef SPECTRUM_MEASURE
+// What one spectrum frame costs in DWT cycles, per step of UiSpectrum_RedrawSpectrum(); the
+// definitions and the reasoning are in ui_spectrum.c. Build with -DSPECTRUM_MEASURE, read on the
+// radio, ship without it.
+extern volatile uint32_t spec_meas_win_cyc_max;     // state 0: ring copy + window function
+extern volatile uint32_t spec_meas_fft_cyc_max;     // state 1: arm_cfft_f32, the transform
+extern volatile uint32_t spec_meas_mag_cyc_max;     // state 2: arm_cmplx_mag_f32
+extern volatile uint32_t spec_meas_avg_cyc_max;     // state 3: averaging passes + dBm
+extern volatile uint32_t spec_meas_fft_cyc_last;    // the most recent FFT pass
+#endif
+
 #define MinimumScopeSize 24
 #define MinimumWaterfallSize 16
 

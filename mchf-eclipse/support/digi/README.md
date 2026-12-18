@@ -727,6 +727,25 @@ only then decide. The transform dominates by arithmetic, so the only changes wor
 that touch it - a shorter spectrum FFT (512 instead of 1024 at `USE_FFT_1024`, at half the bin
 resolution) or a lower frame rate - and both are display-quality decisions, not free wins.
 
+The measurement now exists as a build switch, the same shape as `WOLA_MEASURE` for the audio filter:
+build with `-DSPECTRUM_MEASURE` in `CONFIGFLAGS` and read five DWT-cycle counters on the radio -
+
+```
+spec_meas_win_cyc_max    state 0: ring copy + window function
+spec_meas_fft_cyc_max    state 1: arm_cfft_f32, the transform
+spec_meas_mag_cyc_max    state 2: arm_cmplx_mag_f32
+spec_meas_avg_cyc_max    state 3: the averaging passes + UiSpectrum_CalculateDBm
+spec_meas_fft_cyc_last   the most recent FFT pass
+```
+
+(declared in `ui_spectrum.h`, defined beside the waterfall arrays in `ui_spectrum.c`; peaks are since
+boot, and with the macro off the three instrumentation sites compile to empty macros - a plain build
+carries none of the symbols, verified). The decision the counters exist for is the transform's share:
+`spec_meas_fft_cyc_max` against the sum of the other three. If it is the predicted ~83 % and the UI is
+not stalling, neither lever is worth pulling; if it is stalling, the frame-rate setting
+(`ts.waterfall.speed`) costs display smoothness only, while the FFT size costs bin resolution - which
+of those two a stall is worth is a listening decision, not an arithmetic one.
+
 ## Future source of real test samples: public WebSDR receivers
 
 For scoring decoders against live propagation instead of only synthetic channels, two shared
