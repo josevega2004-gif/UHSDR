@@ -3136,6 +3136,38 @@ filling - and for nothing afterwards, at any worker speed down to one pass in ei
 selected, because a different filter path is a different sample rate, hence a different block length
 and a held-over block that belongs to a stream that has ended.
 
+### Where the state lives: the CCM budget, measured
+
+The F4's 64 kB core-coupled memory (`.ccm`, reached by `__MCHF_SPECIALMEM` on the mchf UI boards) is
+the one memory the Cortex-M4 reads without arbitrating for the AHB bus the audio DMA also uses - but
+it is small, and it was already 94 % full (61,508 of 65,536 bytes) with the DSP state this filter
+replaced: NR, the Hilbert and decimation states, the spectrum display, the TX path. The whole WOLA
+state is 20.5 kB, so it could not move in without something moving out, and the proposal that started
+this - "hot DSP state, FFT twiddles and the audio DMA ping-pong buffers into CCM" - had two errors in
+it worth writing down: CCM is **not DMA-accessible**, so no DMA buffer may ever live there, and "move
+the hot state into CCM" was already done; the hot state was in, and the room was gone.
+
+What made room was the largest single occupant, `sd`: of the 34 kB it held in CCM, 20.8 kB was the
+waterfall pixel buffer and its per-line frequencies - data the UI loop writes once per drawn line and
+the audio interrupt **never touches** (the ISR writes only `FFT_RingBuffer`, `samp_ptr` and
+`reading_ringbuffer`). They moved out of the struct into ordinary SRAM arrays in `ui_spectrum.c`, and
+`wob.scratch`, a 4 kB field with no reference anywhere in the tree, was deleted. All five WOLA state
+objects - `wola_raw`, `wola_product`, `wola_tail`, `wola_out`, `wob` - now carry
+`__MCHF_SPECIALMEM` and link into CCM.
+
+The result, from the map after both F4 linker variants (`flash1024k` and `flash512k`) link clean:
+
+```
+.ccm before: 61,508 / 65,536  (4,028 free; WOLA in SRAM)
+.ccm after:  61,188 / 65,536  (4,348 free; WOLA in CCM, sd 34,356 -> 13,556)
+```
+
+Main SRAM still has about 70 kB free, so on boards where the attribute is empty (ovi40 UI boards,
+F7/H7) nothing changes but the struct size. One caveat, stated because this file states the rest:
+the benefit - less AHB contention between the filter's transform and the audio DMA - is reasoned,
+not measured. `WOLA_MEASURE` on a radio is what turns it from reasoning into a number, and the
+before/after pair above is what to compare it against.
+
 ### Measuring it on a radio
 
 `#define WOLA_MEASURE` in `hardware/uhsdr_board_config.h` instruments the two ends of the interrupt,

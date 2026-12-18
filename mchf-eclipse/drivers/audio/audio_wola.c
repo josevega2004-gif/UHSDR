@@ -66,7 +66,7 @@
 
 #ifdef USE_WOLA_FILTER
 
-WolaBuffers wob;
+WolaBuffers __MCHF_SPECIALMEM wob;
 
 volatile uint32_t wola_stat_slices_in;
 volatile uint32_t wola_stat_slices_out;
@@ -106,11 +106,20 @@ static inline void wola_meas_max(volatile uint32_t* target, uint32_t cycles)
  * inverts it one block later, while the interrupt is copying the next block, and writes the result
  * where the two blocks it covers can find it.  Nothing here can run over: the thread has a whole
  * block of time for its inverse, and the interrupt only checks that the previous product is gone.
+ *
+ * All five of these live in the 64 kB core-coupled memory on the mchf UI boards (__MCHF_SPECIALMEM,
+ * section .ccm): the interrupt writes wola_raw sample by sample, cuts the frame through wola_product
+ * and its nine forward stages, and the worker runs the inverse through the same buffer while the DMA
+ * moves audio - CCM is the one memory the Cortex-M4 reaches without arbitrating for the AHB bus, and
+ * this is the busiest DSP state in the radio once WOLA is the filter. The space was found by moving
+ * sd's waterfall pixel buffers - UI-only data the ISR never touches - out of the struct into ordinary
+ * SRAM in ui_spectrum.c; see the comment there. On boards without CCM the attribute is empty and all
+ * of this stays in normal SRAM, which has room.
  */
-static float32_t wola_raw[3][2 * WOLA_HOP];     // the last three blocks, interleaved re/im
-static float32_t wola_product[2 * WOLA_FFT_SIZE];
-static float32_t wola_tail[2 * WOLA_HOP];       // the second half of the last inverse, waiting
-static float32_t wola_out[2 * WOLA_HOP];        // the block this interrupt has finished
+static float32_t __MCHF_SPECIALMEM wola_raw[3][2 * WOLA_HOP];     // the last three blocks, interleaved re/im
+static float32_t __MCHF_SPECIALMEM wola_product[2 * WOLA_FFT_SIZE];
+static float32_t __MCHF_SPECIALMEM wola_tail[2 * WOLA_HOP];       // the second half of the last inverse, waiting
+static float32_t __MCHF_SPECIALMEM wola_out[2 * WOLA_HOP];        // the block this interrupt has finished
 static uint32_t  wola_blocks_filled;            // whole blocks assembled from the interrupt
 static uint32_t  wola_frames_made;              // frames handed to the worker (a refused block waits)
 static uint32_t  wola_out_count;                // blocks finished by the thread

@@ -194,6 +194,16 @@ const pos_spectrum_display_t* pos_spectrum = &pos_spectrum_set[0];
 // ------------------------------------------------
 // Spectrum display public
 SpectrumDisplay  __MCHF_SPECIALMEM       sd;
+
+/* The waterfall pixel buffer and its per-line centre frequencies, out of SpectrumDisplay and out of
+ * CCM. sd carries __MCHF_SPECIALMEM, so anything inside it lives in the 64 kB core-coupled memory;
+ * these two arrays were 20.5 kB of the 34 kB sd occupied there, and neither is touched by the audio
+ * interrupt - the ISR writes only sd.FFT_RingBuffer - so the placement spent the scarcest memory on
+ * the least contended data. In ordinary SRAM they free that space for the WOLA filter state, which
+ * is what the interrupt and the worker actually fight the DMA for. The UI loop reads and writes
+ * them once per drawn line, which is a rate the main loop has headroom for. */
+static uint8_t  waterfall_mem[(WATERFALL_HEIGHT+10)*256];       // circular buffer used for storing waterfall data
+static uint32_t waterfall_frequencies[WATERFALL_HEIGHT+10];     // centre frequency of each stored line
 // this data structure is now located in the Core Connected Memory of the STM32F4
 // this is highly hardware specific code. This data structure nicely fills the 64k with roughly 60k.
 // If this data structure is being changed,  be aware of the 64k limit. See linker script arm-gcc-link.ld
@@ -1077,16 +1087,16 @@ static void UiSpectrum_InitSpectrumDisplayData()
     // now make sure we fit in
     // please note, this works only if we have enough memory for have the lines
     // otherwise we will reduce size of displayed waterfall
-    if((sd.wfall_size * slayout.scope.w) > sizeof(sd.waterfall))
+    if((sd.wfall_size * slayout.scope.w) > sizeof(waterfall_mem))
     {
         //sd.doubleWaterfallLine = 1;
 
 
-        if (sd.wfall_size/2 * slayout.scope.w > sizeof(sd.waterfall))
+        if (sd.wfall_size/2 * slayout.scope.w > sizeof(waterfall_mem))
         {
             // we caculate how many lines we can do with the amount of memory
             // and adjust displayed line count accordingly.
-            sd.wfall_size = sizeof(sd.waterfall)/(slayout.scope.w);
+            sd.wfall_size = sizeof(waterfall_mem)/(slayout.scope.w);
             // FIXME: Notify user of issue
             // if memory is too small even with doubled
             // lines
@@ -1124,9 +1134,9 @@ static void UiSpectrum_InitSpectrumDisplayData()
 
 void UiSpectrum_WaterfallClearData()
 {
-    // this assume sd.watefall being an array, not a pointer to one!
-    memset(sd.waterfall,0, sizeof(sd.waterfall));
-    memset(sd.waterfall_frequencies,0,sizeof(sd.waterfall_frequencies));
+    // this assume waterfall_mem being an array, not a pointer to one!
+    memset(waterfall_mem,0, sizeof(waterfall_mem));
+    memset(waterfall_frequencies,0,sizeof(waterfall_frequencies));
 }
 
 
@@ -1331,7 +1341,7 @@ static void UiSpectrum_DrawWaterfall()
 
     // After the above manipulation, clip the result to make sure that it is within the range of the palette table
     //for(uint16_t i = 0; i < sd.spec_len; i++)
-    uint8_t  * const waterfallline_ptr = &sd.waterfall[sd.wfall_line*slayout.wfall.w];
+    uint8_t  * const waterfallline_ptr = &waterfall_mem[sd.wfall_line*slayout.wfall.w];
 
     for(uint16_t i = 0; i < slayout.wfall.w; i++)
     {
@@ -1343,7 +1353,7 @@ static void UiSpectrum_DrawWaterfall()
         waterfallline_ptr[i] = sd.FFT_Samples[i]; // save the manipulated value in the circular waterfall buffer
     }
 
-    sd.waterfall_frequencies[sd.wfall_line] = sd.FFT_frequency;
+    waterfall_frequencies[sd.wfall_line] = sd.FFT_frequency;
     static uint8_t doubleLineStart=0;
 
 	// Draw lines from buffer
@@ -1383,10 +1393,10 @@ static void UiSpectrum_DrawWaterfall()
         // we update the display unless there is a ptt request, in this case we skip to the end.
         for(uint16_t lcnt = 0; ts.ptt_req == false && lcnt < slayout.wfall.h;)                 // set up counter for number of lines defining height of waterfall
         {
-            uint8_t  * const waterfallline_ptr = &sd.waterfall[lptr*slayout.wfall.w];
+            uint8_t  * const waterfallline_ptr = &waterfall_mem[lptr*slayout.wfall.w];
 
 
-            const int32_t line_center_hz = sd.waterfall_frequencies[lptr];
+            const int32_t line_center_hz = waterfall_frequencies[lptr];
 
             // if our old_center is lower than cur_center_hz -> find start idx in waterfall_line, end_idx is line end, and pad with black pixels;
             // if our old_center is higher than cur_center_hz -> find start pixel x in end_idx is line end, first pad with black pixels until this point and then use pixel buffer;

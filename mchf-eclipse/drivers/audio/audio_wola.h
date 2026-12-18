@@ -123,7 +123,9 @@ typedef struct
 {
     float32_t window[WOLA_FFT_SIZE];        // Blackman, analysis and synthesis
     float32_t mask[2 * WOLA_FFT_SIZE];      // the band mask, interleaved re/im
-    float32_t scratch[2 * WOLA_FFT_SIZE];   // one transform's worth of work
+    // The scratch buffer that used to be here (one transform's worth, 4 kB) had no reference anywhere
+    // in the tree. With CCM down to its last 252 bytes after the WOLA state moved in, dead weight is
+    // not weight worth keeping: if a transform ever needs one, it is a new field with a reason.
 } WolaBuffers;
 
 extern WolaBuffers wob;
