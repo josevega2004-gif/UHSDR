@@ -142,10 +142,12 @@
 // Against 8.25 ms for the Hilbert pair and 11-15 for the convolution this is the delay the operator
 // hears, and it is the one number in this filter that got worse rather than better.
 //
-// Half of that 42.7 ms is the seam rather than the filter: frame k is there the moment block k+1 fills,
-// so block k could be handed back a hop earlier with no change to the response.  See the note in
-// audio_wola.c - removing it needs the two writers of a block to agree, and the obvious version of that
-// reconstructed at 1.6 dB.  Treat 21.3 ms as the floor this layout can reach, not 42.7 as its nature.
+// The delay is the window's support, not bookkeeping: sample n = m*H + r needs frame m inverted, and
+// frame m (blocks m, m+1) cannot be cut before block m+1 fills, so nothing leaves before (m+2)*H.
+// Measured at 256/512/1024 the seam answers exactly WOLA_FFT_SIZE less one slice late at every size -
+// the delay tracks the window, and an attempt to serve a block a hop earlier reconstructed at 1.6 dB
+// because the block it served was missing half its samples.  The only lever is the FFT size itself:
+// 256 would halve the delay to 21.3 ms at 59.8 dB of sideband separation, below the 65 dB claimed.
 // See audio_wola.h for the three numbers the design is built on.
 #define USE_WOLA_FILTER
 

@@ -34,18 +34,24 @@
  * 512 points, against 11 to 15 for the convolution filter and 8.25 for the Hilbert pair; support/digi's
  * wola_probe measures it through the seam, and this comment used to say 21 ms.
  *
- * Of that 42.7 ms, 21.3 is the filter and 21.3 is the seam.  Frame k exists the instant block k+1 has
- * been filled, and its first half is block k's finished first half - so block k could be queued there
- * and there, and the extra hop here is this module's bookkeeping (Input waits for block k+2 before it
- * will cut frame k) rather than anything a 50 % overlap-add requires.  Removing it was attempted and
- * reverted: it is not a local change, because a block would then end up with its two halves written by
- * two different passes (the interrupt writes the first when it cuts the frame, the worker the second
- * when it inverts it), and Output must serve a block only once both have happened.  Done with a ring of
- * finished blocks and a "worker has got this far" counter, the result reconstructed at 1.6 dB instead of
- * 137 - the instrumentation showed the second half arriving with the wrong sign before the probe would
- * have caught it, which is the one thing that makes this worth writing down.  Until it is redone
- * properly, the extra hop is the honest cost of the simple seam, and it is the first thing to attack
- * if 42.7 ms is too much: it is 21.3 ms for the taking, with no change to the filter's response.
+ * The 42.7 ms is the window's support, not bookkeeping, and it cannot be taken back.  Sample n = m*H + r
+ * is covered by two transforms: frame m-1 under the falling half of the Blackman, and frame m under the
+ * rising half.  Frame m is blocks m and m+1, so it cannot be cut before block m+1 has been filled -
+ * sample (m+2)*H at the earliest - and until frame m has been inverted the sample's audio is not
+ * finished.  Every sample of block m therefore leaves no earlier than (m+2)*H, which is a whole frame
+ * after the block started: the delay is WOLA_FFT_SIZE samples and no seam change moves it.  Measured
+ * through the probe at three sizes the delay is exactly the FFT size less one slice (the harness reads
+ * Output after Input within a slice): 1016 at 1024, 504 at 512, 248 at 256.  The delay tracks the
+ * window, and that is the proof.
+ *
+ * An attempt to hand blocks back a hop earlier is recorded because it looks right and is not: queue
+ * block k the instant frame k is cut and let the worker finish it later, and the reconstruction comes
+ * out at 1.6 dB where this seam reaches 137.  The probe was right to refuse it - a block served at
+ * (m+1)*H is missing the rising-half contribution that frame m has not computed yet, so what comes out
+ * is half a block, not a hop saved.  The comment this replaced claimed 21.3 ms was "for the taking";
+ * that was wrong, and the measurement above is what showed it.  The only lever on this number is
+ * WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms and measures 59.8 dB of sideband separation,
+ * below the 65 dB this file claims, which is why the size stays at 512.
  *
  * The audio interrupt takes both transforms of each pair and the PendSV thread the inverses, which is
  * the split the convolution filter introduced: an interrupt that runs every 667 us has no room for a

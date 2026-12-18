@@ -3058,22 +3058,24 @@ is the sharpest.
 
 * **Latency is one whole frame, 512 samples**: 42.7 ms at 12 kHz, 10.7 ms at 48 kHz. This note used to
   say 288 samples / 24 ms, which was measured through a bench that read the output at the wrong lag; the
-  bench now measures it directly and the answer is exact. Block k is cut from frame k, whose second half
-  is block k+1, so block k cannot be completed until block k+1 has been filled - a whole frame, not a
-  hop. `wola_probe` confirms it at two slice widths (the lag is short by exactly one slice, because the
-  harness reads Output after Input within the same slice) and the reconstruction at that lag is 137 dB:
-  the delay is a frame and the filter is exact at it. Against 8.25 ms for the Hilbert pair and 11-15 ms
-  for the convolution, this is the one figure of the three filters that got worse.
+  bench now measures it directly and the answer is exact. `wola_probe` confirms it at two slice widths
+  (the lag is short by exactly one slice, because the harness reads Output after Input within the same
+  slice) and the reconstruction at that lag is 137 dB: the delay is a frame and the filter is exact at
+  it. Against 8.25 ms for the Hilbert pair and 11-15 ms for the convolution, this is the one figure of
+  the three filters that got worse.
 
-  **Half of it is the seam, not the filter.** Frame k exists the moment block k+1 has been filled, and
-  its first half *is* block k's finished first half, so block k could be handed back one hop earlier
-  with no change to the response: 21.3 ms is what this layout can reach. The extra hop is this module's
-  bookkeeping - `AudioDriver_WolaInput()` waits for block k+2 before it will cut frame k. Removing that
-  was attempted and reverted here: a block's two halves would then be written by two different passes,
-  and although the obvious version (a ring of finished blocks plus a "worker has got this far" counter)
-  is only a few lines, it reconstructed at 1.6 dB against the 137 dB the current seam reaches, and the
-  extra hop stands until it is redone properly. If 42.7 ms is too much on the air, this is the first
-  place to look, and it is worth a full hop.
+  **The frame is the window's support, and it cannot be shaved.** Sample n = m*H + r is covered by two
+  transforms - frame m-1 under the falling half of the Blackman, frame m under the rising half - and
+  frame m is blocks m and m+1, so it cannot be cut before block m+1 fills, at sample (m+2)*H. Nothing
+  about a sample's audio is finished before then, however the bookkeeping is arranged: the delay is
+  WOLA_FFT_SIZE samples, full stop. Measured at three sizes the seam answers exactly the FFT size less
+  one slice late at every one - 1016 at 1024, 504 at 512, 248 at 256 - the delay tracks the window, and
+  that is the proof. An earlier version of this note claimed half the 42.7 ms was seam bookkeeping and
+  21.3 ms was "for the taking"; that was wrong. The attempt it described (queue block k when frame k is
+  cut, finish it in the worker) reconstructed at 1.6 dB because the block it served was missing the
+  rising-half contribution frame m had not computed yet - the probe was right to refuse it. The only
+  lever on the number is WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms and measures 59.8 dB of
+  sideband separation, below the 65 dB claim, so the size stays at 512 and the 42.7 ms stands.
 * **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
   5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
   300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it
