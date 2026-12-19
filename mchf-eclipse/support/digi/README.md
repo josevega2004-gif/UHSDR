@@ -3127,8 +3127,9 @@ is the sharpest.
   21.3 ms was "for the taking"; that was wrong. The attempt it described (queue block k when frame k is
   cut, finish it in the worker) reconstructed at 1.6 dB because the block it served was missing the
   rising-half contribution frame m had not computed yet - the probe was right to refuse it. The only
-  lever on the number is WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms and measures 59.8 dB of
-  sideband separation, below the 65 dB claim, so the size stays at 512 and the 42.7 ms stands.
+  lever on the number is WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms, at 77.9 dB of sideband
+  separation at the worst point - above the 65 dB floor, but 11.9 dB short of what 512 delivers there,
+  with a -6 dB edge 1.9 bins out instead of 1.5 - so the size stays at 512 and the 42.7 ms stands.
 * **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
   5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
   300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it
@@ -3259,7 +3260,7 @@ The budget for step 4: the audio interrupt runs every **667 us** (8 samples at 1
 interrupt's two ends must fit inside that with room for everything else it does - the demodulator, AGC,
 the spectrum ring buffer. At 168 MHz, 667 us is **112 000 cycles**. Treat `isrin + isrout` above about
 **20 % of that (22 000 cycles)** as a problem, and a worker pass above one interrupt period
-(**11 200 cycles**) as a real one: the worker runs in PendSV, and a pass longer than the interrupt
+(**112 000 cycles**) as a real one: the worker runs in PendSV, and a pass longer than the interrupt
 period means it is always behind, which the seam covers for by handing back silence.
 
 These thresholds are a starting judgement, not a measurement - the same standing instruction as at the

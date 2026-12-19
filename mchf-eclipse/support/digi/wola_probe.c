@@ -56,11 +56,6 @@ extern unsigned long conv_probe_fft_last_ops;
 
 /* ---- grades.  A number that is merely printed is a number that drifts. ---- */
 
-// The delay comment in audio_wola.c is one hop: a block is handed back a hop after it went in.
-#define WOLA_EXPECT_LATENCY_MS      21.0f
-#define WOLA_LATENCY_TOL_MS          0.5f
-// The enable block in hardware/uhsdr_board_config.h quotes the same figure at 256 samples / 12 kHz.
-#define WOLA_HOP_MS_AT_12K          (1000.0f * (float) WOLA_HOP / 12000.0f)
 // An open band has to come back at the level it went in: 0.1 dB is far inside the 0.16 dB the header
 // claims and far outside what a broken synthesis weight costs (that was 58 dB).
 #define WOLA_FLAT_DB                 0.1f
@@ -796,9 +791,10 @@ static void check_passband(float32_t width, float32_t offset, bool lsb, const ch
     bool bad = false;
     for (int e = 0; e < 2; e++)
     {
-        // an edge at DC is the IIR's, and one that was not searched is not a failure
+        // an edge at DC is the IIR's, and one that was not searched is not a failure: a searched and
+        // found edge is never at 0 Hz (the walk skips hz <= 0), so 0 here means "not searched"
         const double tol = (double) WOLA_EDGE_BINS * 12000.0 / (double) WOLA_FFT_SIZE;
-        if (ask[e] != 0.0 && fabs(edges[e] - ask[e]) > tol)
+        if (edges[e] != 0.0 && fabs(edges[e] - ask[e]) > tol)
         {
             bad = true;
         }
@@ -847,7 +843,7 @@ static void check_cost(void)
            (per_sample_fft + per_sample_window + per_sample_synth) / hilbert);
 }
 
-/* ---------------------------------------------------------------- 7. every path */
+/* ---------------------------------------------------------------- 6. every path */
 
 static void check_paths(void)
 {

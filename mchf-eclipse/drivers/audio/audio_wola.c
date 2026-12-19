@@ -50,8 +50,9 @@
  * (m+1)*H is missing the rising-half contribution that frame m has not computed yet, so what comes out
  * is half a block, not a hop saved.  The comment this replaced claimed 21.3 ms was "for the taking";
  * that was wrong, and the measurement above is what showed it.  The only lever on this number is
- * WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms and measures 59.8 dB of sideband separation,
- * below the 65 dB this file claims, which is why the size stays at 512.
+ * WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms, at 77.9 dB of sideband separation at the
+ * worst point - above the 65 dB floor, but 11.9 dB short of what 512 delivers there, with a -6 dB
+ * edge 1.9 bins out instead of 1.5.  That is why the size stays at 512.
  *
  * The audio interrupt takes both transforms of each pair and the PendSV thread the inverses, which is
  * the split the convolution filter introduced: an interrupt that runs every 667 us has no room for a

@@ -9,34 +9,34 @@
  * the filter is better than the 199-tap Hilbert pair the receiver uses now, and what it costs.  That
  * is measurable without a radio, and this file measures it:
  *
- *   1. the FFT the bench gives the module round-trips, and a tone lands in the bin it was put in;
- *   2. the shipped partitioned pipeline - designer, mask generator, block queues, and the overlap
+ *    - the FFT the bench gives the module round-trips, and a tone lands in the bin it was put in;
+ *    - the shipped partitioned pipeline - designer, mask generator, block queues, and the overlap
  *      save worker - produces the same output as a plain time-domain complex FIR over the same taps,
  *      which is an arrangement that contains no FFT and cannot share the module's bugs;
- *   3. the response of each of the two RX paths, measured by putting a single complex tone through
+ *    - the response of each of the two RX paths, measured by putting a single complex tone through
  *      it and looking at what comes out at the loudspeaker, which is the only comparison that is
  *      apples to apples: the Hilbert pair plus the i+q sum and the convolution plus its real part
  *      are two different ways of getting from I/Q to audio, and both are graded here the same way;
- *   4. that the design selects the sideband the sum in use today selects, both ways round, because an
+ *    - that the design selects the sideband the sum in use today selects, both ways round, because an
  *      inverted sideband is not a subtle defect on the air;
- *   5. the arithmetic each one bills per audio sample, counted as it runs rather than quoted from a
+ *    - the arithmetic each one bills per audio sample, counted as it runs rather than quoted from a
  *      formula, and the delay each one adds;
- *   6. every SSB and CW filter path the radio has, taken from the radio's own table: a tone at the
+ *    - every SSB and CW filter path the radio has, taken from the radio's own table: a tone at the
  *      centre of each path has to come out of the convolution filter at the level the path in use
- *      delivers, on the same sideband.  Sections 2 to 5 measure one path, the 2.7 kHz one; this is
- *      what covers the other sixty;
- *   7. what the operator hears: a real tone - I alone, as the demodulator feeds it - and the ratio of
+ *      delivers, on the same sideband.  The measurements above cover one path, the 2.7 kHz one; this
+ *      is what covers the other sixty;
+ *    - what the operator hears: a real tone - I alone, as the demodulator feeds it - and the ratio of
  *      the filter's complex output at the tone to its output at the mirror, on the same paths and at
  *      the same tone frequencies wola-check grades WOLA by.  Everything above measures a complex tone
  *      at one frequency; this measures the image a real tone leaves, which is the figure that predicts
  *      what a weak signal next to a strong one will sound like;
- *   8. how late the audio is: the time from a tone being switched on to its audio reaching half
+ *    - how late the audio is: the time from a tone being switched on to its audio reaching half
  *      level, which is the block's buffering and the delay of the taps together.  The taps are
- *      minimum phase, and this is where that is held to costing less than linear phase ones would.
- *   9. that a filter change leaves nothing in the pipeline behind - and that a worker pass landing in
+ *      minimum phase, and this is where that is held to costing less than linear phase ones would;
+ *    - that a filter change leaves nothing in the pipeline behind - and that a worker pass landing in
  *      the middle of a design cannot corrupt the masks, which is the condition that lets the design
  *      borrow the worker's buffers as its working store in the first place;
- *  10. what the low edge of the band is for: DC has to be well down on every path whose band reaches
+ *    - what the low edge of the band is for: DC has to be well down on every path whose band reaches
  *      0 Hz, both absolutely and against the Hilbert pair the radio runs today.
  *
  * The geometry is a build choice (see audio_convolution.h), so this file prints nothing that is not
@@ -992,8 +992,9 @@ static void image_split(const double* ci, const double* cq, int start, int n, do
 
 // One real tone through the convolution path: the image is what is left of its mirror in the
 // filter's complex output.  Returns the separation in dB and the passband gain it was measured
-// against in *gain_db (a one-sided filter keeps one of a real tone's two half-amplitude bins, so
-// this reads about 6 dB below the Hilbert arm's; the separation is the figure, the gain is context).
+// against in *gain_db.  The gain is the put-back convention, not a difference between the arms: the
+// figure's 2x puts back a real tone's two half-amplitude bins, and both this path and the Hilbert
+// pair read about 6 dB here, so the separation is the figure and the gain is context.
 static double conv_image_db(double hz, float32_t width, float32_t offset, int lsb, double* gain_db)
 {
     const double f = lsb ? -hz : hz;          // the tone goes on the sideband the path is for
