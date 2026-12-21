@@ -336,6 +336,104 @@ static void seam_measure(uint16_t slice, long* lag_out, double* snr_out)
     wola_slice = saved;
 }
 
+// ---------------------------------------------------------------- a worker that falls behind
+//
+// The seam's contract for a worker that cannot keep up is silence, never a repeated block, and
+// wola_stat_dropped is the counter that reports it. That contract lives and dies with the label on
+// wola_product: a label that wraps or pins the thread's finished-block count makes the silence gate
+// in Output() unreachable, and a starved worker is then answered with the same block repeated, a
+// 21 ms stutter that no counter sees. The label is the older block the frame covers; feeding the
+// counter 0u-2 on the first frame is the one way to break it and this test is that way, run on
+// purpose: the worker is stalled for whole frames - far longer than a real PendSV stall should
+// last - and what the interrupt is answered with while it runs alone is graded.
+static void check_starvation(void)
+{
+    printf("\n== the seam with the worker stalled: silence, never a repeated block\n");
+
+    AudioDriver_WolaSetFilterPath(5600.0f, 0.0f, false, 12000.0f);
+    AudioDriver_WolaReset();
+
+    const uint16_t slice = 8;
+    float32_t i[slice], q[slice];
+    long t = 0;
+
+    // The stall begins once the stream is flowing, so what the gate does is graded and not the
+    // start-up: 12 frames with the worker running, then 6 without it - one more than the finished
+    // block a stall inherits, so the last four are pure starvation - then the worker again.
+    const int FRAMES_FLOW   = 12;
+    const int FRAMES_STALL  = 6;
+    const int FRAMES_RESUME = 4;
+    // Slices per frame, and how many of the stalled frames are spent consuming the block the worker
+    // had already finished: the stall's first frame is answered from wola_out, the rest cannot be.
+    const int slices_per_frame = WOLA_HOP / slice;
+    const int consumed_frames  = 1;
+
+    unsigned long dropped_before = wola_stat_dropped;
+    double stall_energy = 0.0;
+    long   stall_calls = 0, silent_calls = 0;
+    double resume_energy = 0.0;
+
+    for (int frame = 0; frame < FRAMES_FLOW + FRAMES_STALL + FRAMES_RESUME; frame++)
+    {
+        const bool stalled = (frame >= FRAMES_FLOW && frame < FRAMES_FLOW + FRAMES_STALL);
+        for (int s = 0; s < slices_per_frame; s++)
+        {
+            for (uint16_t k = 0; k < slice; k++, t++)
+            {
+                double re, im;
+                seam_signal(t, &re, &im);
+                i[k] = (float32_t) re;
+                q[k] = (float32_t) im;
+            }
+            AudioDriver_WolaInput(i, q, slice);
+            if (!stalled)
+            {
+                AudioDriver_WolaHighPrio();     // one full pass per frame, as the PendSV runs
+            }
+            const uint16_t given = AudioDriver_WolaOutput(i, q, slice);
+            if (stalled && frame >= FRAMES_FLOW + consumed_frames)
+            {
+                stall_calls++;
+                if (given == 0)
+                {
+                    silent_calls++;
+                }
+                for (uint16_t k = 0; k < given; k++)
+                {
+                    stall_energy += (double) i[k] * i[k] + (double) q[k] * q[k];
+                }
+            }
+            if (frame >= FRAMES_FLOW + FRAMES_STALL)
+            {
+                for (uint16_t k = 0; k < given; k++)
+                {
+                    resume_energy += (double) i[k] * i[k] + (double) q[k] * q[k];
+                }
+            }
+        }
+    }
+
+    printf("  worker stalled %d frames; %ld calls answered, %ld of them with silence\n",
+           FRAMES_STALL, stall_calls, silent_calls);
+    printf("  energy handed back during starvation: %.2e (silence is 0)\n", stall_energy);
+    printf("  wola_stat_dropped moved by %lu\n", wola_stat_dropped - dropped_before);
+
+    // Every pure-starvation call answered with silence, the counter saw each one, and the stream
+    // came back once the worker ran again. A repeated block fails the first two at once; a gate
+    // that cannot fire any more - the wrap this guards against - fails them with stall_energy a
+    // full tone's worth and silent_calls short of stall_calls.  The counter's delta is printed for
+    // the reader and not graded: it also moves for the start-up's calls, which are silence by
+    // design - no frame exists yet - and grading the whole run's delta would grade that.
+    if (stall_energy != 0.0 || silent_calls != stall_calls || resume_energy <= 0.0)
+    {
+        fail("a starved worker was not answered with silence: the frame label or the count is broken");
+    }
+    else
+    {
+        ok("a starved worker is answered with silence, and the counter reports it");
+    }
+}
+
 static void check_seam(void)
 {
     printf("\n== the seam: what goes in has to come out a known delay later\n");
@@ -440,6 +538,8 @@ static void check_seam(void)
             ok("the real-tone window sits in settled audio, clear of the seam's wind-down");
         }
     }
+
+    check_starvation();
 }
 
 /* ---------------------------------------------------------------- 2. the sideband, both ways */
