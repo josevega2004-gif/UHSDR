@@ -4,6 +4,9 @@ Grades the radio's own modems on a PC. Nothing in this directory is compiled int
 
 ```
 make -C support/digi test     # self checks, non zero exit on regression   (also: make digi-bench)
+make -C support/digi wola     # the WOLA RX filter: seam, sideband, passband, edges, cost, every path
+make -C support/digi wola-check # the same, graded (CI, about a second)
+make -C support/digi wola-check EXTRA_DEFS='-DWOLA_FFT_SIZE=256'  # the same at another transform size
 make -C support/digi break-rx # negative control: the real build passes, the broken one fails clean 170
 make -C support/digi rtty     # RTTY character error rate, modem looped back on itself
 make -C support/digi rtty-long  # the same matrix, eight copies of the message (one character 0.26 %)
@@ -660,6 +663,88 @@ the sync window is 5 ms, so it weathers a few ppm on HF and shares the 6 m limit
   this file's WEFAX section is still a synthetic channel until one real chart comes back.
   Two ways to close it: catch the NOAA circuit on 12262.5 kHz at a time it is actually scheduled, which
   a receiver in Texas can reach, or record the radio's own USB audio output during a transmission.
+
+## Where the spectrum frame's processor time goes
+
+The waterfall and the scope share one state machine in `drivers/ui/lcd/ui_spectrum.c`, advanced by
+`UiSpectrum_Redraw()`: state 0 windows, 1 transforms, 2 takes magnitudes, 3 averages and converts to dB,
+then draws. The question a proposal to "upgrade the waterfall FFT" has to answer is which of those four
+actually costs, because only one of them is a transform.
+
+Counted from the source at the **shipping** sizes: `USE_DISP_480_320` (board_config.h:234) selects
+RESOLUTION_480_320, which with `USE_FFT_1024` (board_config.h:240) gives `fft_iq_len` 1024, `spec_len`
+512 and `arm_cfft_sR_f32_len512` (ui_spectrum.c:1009-1012):
+
+| step | what runs | real operations per frame |
+| --- | --- | --- |
+| 0, windowing | `UiSpectrum_FFTWindowFunction`, `arm_mult_f32` over the frame | ~1 024 |
+| 1, transform | `arm_cfft_f32`, 512-point complex | **~23 040** |
+| 2, magnitude | `arm_cmplx_mag_f32`, 512 bins | ~1 536 (2 multiply, 1 add, 1 sqrt each) |
+| 3, average | four `arm_*_f32` passes over `spec_len` | ~2 048 |
+| dBm, S-meter | one `Math_log10f_fast` and a bin sum bounded by the passband | tens |
+
+So the transform is **83 %** of the arithmetic of a frame, and the magnitude, which is the intuitive
+suspect because it contains a square root per bin, is about 5 % of it. (The 256-point case, at
+RESOLUTION_320_240, is 82 % - the ratio barely moves with size, because the transform is the only step
+that grows faster than N.) Three things
+follow, and they are the reasons not to start with the magnitude:
+
+* `arm_rfft_fast_f32` does not apply. It transforms a *real* array; the spectrum transforms complex I/Q,
+  and the two inputs are only half the data, so a real transform would halve them - the wrong signal.
+* `arm_cmplx_mag_squared_f32` exists in this tree's CMSIS 1.4.5 as a separate function (the 1.5-era
+  `ARM_MATH_MAG_SQUARE` macro that selects it inside `arm_cmplx_mag_f32` does not exist here, so the
+  call site would have to change), and it removes the `vsqrt` from 512 bins. That is at most a few
+  hundred operations of the twenty-three thousand, and it is only *correct* where the consumer takes a
+  log: the caller here feeds `Math_log10f_fast`, whose `frexpf` sets the scale, so handing it a squared
+  value changes every reading on the S-meter by a factor and must be accompanied by a `*0.5` on the
+  result.
+  Worth doing only with the numbers in front of you; not worth doing first.
+* The frame *rate* is set by `ts.waterfall.speed` and `ts.scope_speed`, not by the data.
+  `AudioDriver_SpectrumCopyIqBuffers()` fills the ring from the I/Q *before* the RX chain decimates it,
+  so it runs at `IQ_SAMPLE_RATE`, 48 kHz (board_config.h:352), not at the 12 kHz the WOLA and the
+  demodulator use. At the shipping `fft_iq_len` of 1024 a frame is 21.3 ms of signal, so the ring would
+  wrap about 47 times a second - faster than any waterfall setting draws - while at the 320x240
+  resolution's 512 it would wrap 94 times. Either way the transform always has a fresher frame than the
+  display uses: the cost matters because a frame is a contiguous burst inside one UI pass, not because
+  frames are frequent.
+
+A cycle-accurate figure for each step has to come from the target: DWT's `CYCCNT` is what
+`WOLA_MEASURE` reads, and no host or emulator here can stand in for it - QEMU's Cortex-M4 model does
+not implement `CYCCNT` at all (it reads a constant), and its `SysTick` under `-icount` does not track
+instructions either, so an emulator figure would be precise-looking and wrong.
+
+What *is* checked, in the tree, and it removes the obvious lever: the F4 build compiles
+`basesw/mcHF/Drivers/CMSIS/DSP_Lib` (272 references in f4-files.mak), and that tree is CMSIS-DSP
+**1.4.5**, which contains **no `ARM_MATH_LOOPUNROLL` at all** - the macro exists only in the 1.5-and-later
+documentation and sources under `basesw/mcHF/Drivers/CMSIS/test/`, which is not compiled. So there is no
+unroll switch to turn on for this build: the kernels are the single plain loops 1.4.5 ships, including
+`arm_cmplx_mag_f32`, which is one non-unrolled loop for Cortex-M4/M3. An earlier draft of this section
+called enabling that macro "the one lever measurable without hardware"; that was wrong, and checking the
+source rather than the CMSIS documentation is what showed it.
+
+What that leaves is a straight-line job for the target: measure the four steps above with `CYCCNT`, and
+only then decide. The transform dominates by arithmetic, so the only changes worth measuring are the ones
+that touch it - a shorter spectrum FFT (512 instead of 1024 at `USE_FFT_1024`, at half the bin
+resolution) or a lower frame rate - and both are display-quality decisions, not free wins.
+
+The measurement now exists as a build switch, the same shape as `WOLA_MEASURE` for the audio filter:
+build with `-DSPECTRUM_MEASURE` in `CONFIGFLAGS` and read five DWT-cycle counters on the radio -
+
+```
+spec_meas_win_cyc_max    state 0: ring copy + window function
+spec_meas_fft_cyc_max    state 1: arm_cfft_f32, the transform
+spec_meas_mag_cyc_max    state 2: arm_cmplx_mag_f32
+spec_meas_avg_cyc_max    state 3: the averaging passes + UiSpectrum_CalculateDBm
+spec_meas_fft_cyc_last   the most recent FFT pass
+```
+
+(declared in `ui_spectrum.h`, defined beside the waterfall arrays in `ui_spectrum.c`; peaks are since
+boot, and with the macro off the three instrumentation sites compile to empty macros - a plain build
+carries none of the symbols, verified). The decision the counters exist for is the transform's share:
+`spec_meas_fft_cyc_max` against the sum of the other three. If it is the predicted ~83 % and the UI is
+not stalling, neither lever is worth pulling; if it is stalling, the frame-rate setting
+(`ts.waterfall.speed`) costs display smoothness only, while the FFT size costs bin resolution - which
+of those two a stall is worth is a listening decision, not an arithmetic one.
 
 ## Future source of real test samples: public WebSDR receivers
 
@@ -1982,6 +2067,34 @@ putting one complex tone through each path at the 2.7 kHz / 12 kHz filter path:
 | static RAM the module adds | **54 KiB** | none, the tables live in flash |
 | flash | +44,320 bytes, 41,296 of them the minimum phase design and the 4096-point transform it uses | - |
 
+The table above grades both filters with a complex tone - one frequency at a time, which is how a sweep
+works. An operator's radio is fed something else: a real station arrives as a real tone, I alone, Q
+zero, and a real tone is half its amplitude on each side of zero. The filter's job is to keep one half
+and remove the other, and what survives of the removed half is the image - the station they did not
+tune to, under the one they did. Section 8b of the probe measures that ratio directly, on the definition,
+the tone frequencies and the paths wola-check grades WOLA by, over a window that is a whole number of
+cycles of every tone, so neither side can contaminate the other:
+
+| real tone | convolution, USB / LSB | Hilbert pair |
+|---|---|---|
+| 200 Hz, SSB 2.7k | 110.4 / 110.4 dB | 83.7 dB |
+| 400 Hz, SSB 2.7k | 110.5 / 110.4 | 76.3 |
+| 700 Hz, SSB 2.7k | 110.4 / 110.5 | 81.6 |
+| 1000 Hz, SSB 2.7k | 110.6 / 110.5 | 85.5 |
+| 700 Hz, CW 300 at 750 pitch | 110.3 | 81.6 |
+
+Worst over every row: 110.3 dB. The convolution filter's rejection comes from its design, so it does not
+care where the tone sits - the real-tone column is the complex-tone column, to a tenth of a dB. The
+pair's 76-86 dB is its own. One provenance note, because it contradicts a published figure: wola-check's
+real-tone column for the pair (60.1-80.8 dB on these same tones) is not a measurement of the pair. Its
+correlation window is not a whole number of cycles of these tones, and running the same pair through
+that window reproduces those numbers to 0.1 dB - they are the window's own crosstalk floor, the wanted
+tone's leakage at twice its frequency into the mirror correlation. wola-check's
+WOLA column (66.8-79.0) carried the same window defect plus one more - the seam's wind-down, which
+the old window reached into - and both are fixed in the harness now; the WOLA chapter carries the
+filter's own numbers, 89.8 rising to 137-140. The pair's
+true operator-heard column is the one above; section 8b's comments in the probe carry the derivation.
+
 The op counts are steady state, and that is what the CPU row multiplies. The probe's own run averages read
 372 and 786, which is what its counter prints when it is asked: the convolution run divides four blocks of
 tail flush by the stream length (+16 per sample) and the pair run includes the first 199 samples, in which
@@ -2943,6 +3056,26 @@ Driven the way the audio interrupt drives it, i.e. in the 32-sample slices `IQ_B
 Every filter path the radio has, at the rate it actually runs at (12 kHz for 1.4k..4.0k, 24 kHz for
 5.0k, 48 kHz above), a bin-centred tone in the middle of the passband, driven in 32-sample slices:
 
+The table is a **wall-floor** measurement, and it is worth being clear about what floor. The tone is bin
+centred, its mirror is bin centred too, and `wola_make_mask()` zeroes the mirror's bins outright; the
+number that comes back is therefore leakage *within* the frame - the transform's own arithmetic, which
+in float32 is `2.6e-07`, the figure the error column also reads. It says the mask and the arithmetic are
+exact, and it does **not** say what a real signal sees.
+
+A tone that is *not* snapped to a bin, or a real tone whose mirror needs a `1/(z-1)`-like pole at DC to
+cancel (which an FFT cannot have), spreads energy across the window's sidelobes before the mask can
+remove it. Then the floor is the window's, and it is 60-80 dB rather than 140. That is what
+`make -C support/digi wola-check` grades, because it is what the operator hears: 89.8 dB at 200 Hz,
+137.3 at 400, 139.9 at 700, 137.4 at 1000 on a 2.7 kHz band, and 133 dB or better on every path in
+audio_filter.c's table, the 400-1000 figures sitting at the float32 arithmetic floor. Both numbers
+are true of the same filter; they answer different questions, and only the second one predicts what
+a weak signal next to a strong one will sound like. A provenance note, because the figures this
+paragraph used to carry (66.8 rising to 79.0) were the harness's, not the filter's: its correlation
+window was neither a whole number of cycles of twice the tone nor clear of the seam's wind-down, and
+it measured that sum. The harness is fixed - half a second of settled output, the window's validity
+graded in the bench - and the filter's own numbers are the ones above; wola_probe.c's comments carry
+the derivation.
+
 | path | passband error | rejected sideband |
 | --- | --- | --- |
 | CW 300 Hz | 3.3e-07 | -151.6 dB |
@@ -2976,10 +3109,27 @@ is the sharpest.
 
 ### Two numbers that decide whether it suits a path
 
-* **Latency is 288 samples behind its input**: 24 ms at 12 kHz, 6 ms at 48 kHz. A block is only whole
-  once its last slice has arrived, the worker inverts it on the following pass, and it is then handed
-  back as slices. Against 8.25 ms for the Hilbert pair and 11-15 ms for the convolution. This is the
-  delay of a whole SSB filter as the operator hears it.
+* **Latency is one whole frame, 512 samples**: 42.7 ms at 12 kHz, 10.7 ms at 48 kHz. This note used to
+  say 288 samples / 24 ms, which was measured through a bench that read the output at the wrong lag; the
+  bench now measures it directly and the answer is exact. `wola_probe` confirms it at two slice widths
+  (the lag is short by exactly one slice, because the harness reads Output after Input within the same
+  slice) and the reconstruction at that lag is 137 dB: the delay is a frame and the filter is exact at
+  it. Against 8.25 ms for the Hilbert pair and 11-15 ms for the convolution, this is the one figure of
+  the three filters that got worse.
+
+  **The frame is the window's support, and it cannot be shaved.** Sample n = m*H + r is covered by two
+  transforms - frame m-1 under the falling half of the Blackman, frame m under the rising half - and
+  frame m is blocks m and m+1, so it cannot be cut before block m+1 fills, at sample (m+2)*H. Nothing
+  about a sample's audio is finished before then, however the bookkeeping is arranged: the delay is
+  WOLA_FFT_SIZE samples, full stop. Measured at three sizes the seam answers exactly the FFT size less
+  one slice late at every one - 1016 at 1024, 504 at 512, 248 at 256 - the delay tracks the window, and
+  that is the proof. An earlier version of this note claimed half the 42.7 ms was seam bookkeeping and
+  21.3 ms was "for the taking"; that was wrong. The attempt it described (queue block k when frame k is
+  cut, finish it in the worker) reconstructed at 1.6 dB because the block it served was missing the
+  rising-half contribution frame m had not computed yet - the probe was right to refuse it. The only
+  lever on the number is WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms, at 77.9 dB of sideband
+  separation at the worst point - above the 65 dB floor, but 11.9 dB short of what 512 delivers there,
+  with a -6 dB edge 1.9 bins out instead of 1.5 - so the size stays at 512 and the 42.7 ms stands.
 * **The band edges are quantised to the transform's bins** - 23.4 Hz at 12 kHz with the default 512,
   5.9 Hz at 48 k - so an edge lands on a bin boundary rather than exactly where the path asks: the
   300 Hz CW path measures 0..305 Hz. That blunts the **skirt**, not the passband, and less than it
@@ -3040,6 +3190,38 @@ filling - and for nothing afterwards, at any worker speed down to one pass in ei
 selected, because a different filter path is a different sample rate, hence a different block length
 and a held-over block that belongs to a stream that has ended.
 
+### Where the state lives: the CCM budget, measured
+
+The F4's 64 kB core-coupled memory (`.ccm`, reached by `__MCHF_SPECIALMEM` on the mchf UI boards) is
+the one memory the Cortex-M4 reads without arbitrating for the AHB bus the audio DMA also uses - but
+it is small, and it was already 94 % full (61,508 of 65,536 bytes) with the DSP state this filter
+replaced: NR, the Hilbert and decimation states, the spectrum display, the TX path. The whole WOLA
+state is 20.5 kB, so it could not move in without something moving out, and the proposal that started
+this - "hot DSP state, FFT twiddles and the audio DMA ping-pong buffers into CCM" - had two errors in
+it worth writing down: CCM is **not DMA-accessible**, so no DMA buffer may ever live there, and "move
+the hot state into CCM" was already done; the hot state was in, and the room was gone.
+
+What made room was the largest single occupant, `sd`: of the 34 kB it held in CCM, 20.8 kB was the
+waterfall pixel buffer and its per-line frequencies - data the UI loop writes once per drawn line and
+the audio interrupt **never touches** (the ISR writes only `FFT_RingBuffer`, `samp_ptr` and
+`reading_ringbuffer`). They moved out of the struct into ordinary SRAM arrays in `ui_spectrum.c`, and
+`wob.scratch`, a 4 kB field with no reference anywhere in the tree, was deleted. All five WOLA state
+objects - `wola_raw`, `wola_product`, `wola_tail`, `wola_out`, `wob` - now carry
+`__MCHF_SPECIALMEM` and link into CCM.
+
+The result, from the map after both F4 linker variants (`flash1024k` and `flash512k`) link clean:
+
+```
+.ccm before: 61,508 / 65,536  (4,028 free; WOLA in SRAM)
+.ccm after:  61,188 / 65,536  (4,348 free; WOLA in CCM, sd 34,356 -> 13,556)
+```
+
+Main SRAM still has about 70 kB free, so on boards where the attribute is empty (ovi40 UI boards,
+F7/H7) nothing changes but the struct size. One caveat, stated because this file states the rest:
+the benefit - less AHB contention between the filter's transform and the audio DMA - is reasoned,
+not measured. `WOLA_MEASURE` on a radio is what turns it from reasoning into a number, and the
+before/after pair above is what to compare it against.
+
 ### Measuring it on a radio
 
 `#define WOLA_MEASURE` in `hardware/uhsdr_board_config.h` instruments the two ends of the interrupt,
@@ -3055,6 +3237,36 @@ wola_meas_design_cyc_max       AudioDriver_WolaSetFilterPath(), RX processor hel
 ```
 
 Costs one clock read per call: measure with it on, ship with it off.
+
+#### The procedure, and what to write down
+
+None of this can be done from the host bench: DWT cycles only exist on the target. Do it in this order
+and record all of it, because a single peak figure on its own says nothing about headroom.
+
+1. Build with `WOLA_MEASURE` and `CONVOLUTION_MEASURE` both defined, so one radio gives both filters'
+   numbers. Ship with both off.
+2. Select a 2.7k SSB path, USB. The peak counters are cleared on `AudioDriver_WolaReset()`, so the
+   figures belong to one path selection - change path and they start again.
+3. With the RX processor **held off** (the same way `CONVOLUTION_MEASURE` is used), read
+   `wola_meas_design_cyc_max`. This is the hole in what you hear when the operator changes filter, and
+   it is the one figure that is paid all at once.
+4. With a steady signal on the air, read `wola_meas_isrin_cyc_max`, `wola_meas_isrout_cyc_max` and
+   `wola_meas_worker_cyc_max` over several minutes, not one reading. Growth in the peak over time is
+   the thing to look for; a stable peak is the number to record.
+5. Read the same five globals for `CONVOLUTION_MEASURE` on the same path, and the Hilbert pair's cost
+   from the audio ISR's own timing, so the three filters are compared on one radio.
+
+The budget for step 4: the audio interrupt runs every **667 us** (8 samples at 12 kHz), and the
+interrupt's two ends must fit inside that with room for everything else it does - the demodulator, AGC,
+the spectrum ring buffer. At 168 MHz, 667 us is **112 000 cycles**. Treat `isrin + isrout` above about
+**20 % of that (22 000 cycles)** as a problem, and a worker pass above one interrupt period
+(**112 000 cycles**) as a real one: the worker runs in PendSV, and a pass longer than the interrupt
+period means it is always behind, which the seam covers for by handing back silence.
+
+These thresholds are a starting judgement, not a measurement - the same standing instruction as at the
+top of this file. What is solid is the host arithmetic: 323 operations per audio sample for the WOLA
+against 796 for the Hilbert pair (`make -C support/digi wola-check`), which is why the WOLA is expected
+to win in the interrupt and is the claim step 4 exists to confirm or refute.
 
 ## The streaming SITOR-B receiver, rewritten around what the mode actually gives away
 

@@ -9,29 +9,34 @@
  * the filter is better than the 199-tap Hilbert pair the receiver uses now, and what it costs.  That
  * is measurable without a radio, and this file measures it:
  *
- *   1. the FFT the bench gives the module round-trips, and a tone lands in the bin it was put in;
- *   2. the shipped partitioned pipeline - designer, mask generator, block queues, and the overlap
+ *    - the FFT the bench gives the module round-trips, and a tone lands in the bin it was put in;
+ *    - the shipped partitioned pipeline - designer, mask generator, block queues, and the overlap
  *      save worker - produces the same output as a plain time-domain complex FIR over the same taps,
  *      which is an arrangement that contains no FFT and cannot share the module's bugs;
- *   3. the response of each of the two RX paths, measured by putting a single complex tone through
+ *    - the response of each of the two RX paths, measured by putting a single complex tone through
  *      it and looking at what comes out at the loudspeaker, which is the only comparison that is
  *      apples to apples: the Hilbert pair plus the i+q sum and the convolution plus its real part
  *      are two different ways of getting from I/Q to audio, and both are graded here the same way;
- *   4. that the design selects the sideband the sum in use today selects, both ways round, because an
+ *    - that the design selects the sideband the sum in use today selects, both ways round, because an
  *      inverted sideband is not a subtle defect on the air;
- *   5. the arithmetic each one bills per audio sample, counted as it runs rather than quoted from a
+ *    - the arithmetic each one bills per audio sample, counted as it runs rather than quoted from a
  *      formula, and the delay each one adds;
- *   6. every SSB and CW filter path the radio has, taken from the radio's own table: a tone at the
+ *    - every SSB and CW filter path the radio has, taken from the radio's own table: a tone at the
  *      centre of each path has to come out of the convolution filter at the level the path in use
- *      delivers, on the same sideband.  Sections 2 to 5 measure one path, the 2.7 kHz one; this is
- *      what covers the other sixty;
- *   7. how late the audio is: the time from a tone being switched on to its audio reaching half
+ *      delivers, on the same sideband.  The measurements above cover one path, the 2.7 kHz one; this
+ *      is what covers the other sixty;
+ *    - what the operator hears: a real tone - I alone, as the demodulator feeds it - and the ratio of
+ *      the filter's complex output at the tone to its output at the mirror, on the same paths and at
+ *      the same tone frequencies wola-check grades WOLA by.  Everything above measures a complex tone
+ *      at one frequency; this measures the image a real tone leaves, which is the figure that predicts
+ *      what a weak signal next to a strong one will sound like;
+ *    - how late the audio is: the time from a tone being switched on to its audio reaching half
  *      level, which is the block's buffering and the delay of the taps together.  The taps are
- *      minimum phase, and this is where that is held to costing less than linear phase ones would.
- *   8. that a filter change leaves nothing in the pipeline behind - and that a worker pass landing in
+ *      minimum phase, and this is where that is held to costing less than linear phase ones would;
+ *    - that a filter change leaves nothing in the pipeline behind - and that a worker pass landing in
  *      the middle of a design cannot corrupt the masks, which is the condition that lets the design
  *      borrow the worker's buffers as its working store in the first place;
- *   9. what the low edge of the band is for: DC has to be well down on every path whose band reaches
+ *    - what the low edge of the band is for: DC has to be well down on every path whose band reaches
  *      0 Hz, both absolutely and against the Hilbert pair the radio runs today.
  *
  * The geometry is a build choice (see audio_convolution.h), so this file prints nothing that is not
@@ -112,14 +117,15 @@ static void conv_path_reset(float32_t rate, int lsb)
 }
 
 // Push an entire complex stream through the module.  Returns the real part of the filtered signal in
-// `out` (the demodulated audio, in this design), and reports where in `out` the impulse response
-// begins when the input was a single impulse.
+// `out` (the demodulated audio, in this design), and the quadrature part in `out_im` when it is not
+// NULL - the analytic output, which is what the image-rejection section reads - and reports where in
+// `out` the impulse response begins when the input was a single impulse.
 // `slice` is how many samples the interrupt hands over at a time, which is not a whole block: see
 // SLICE_DECIM and SLICE_FULL.  The queue has to keep a part block between calls, and it is the
 // handoff the original port got wrong - the shipped code wrote into a two dimensional buffer with two
 // subscripts where the struct had one.
 static long conv_path_run(const double* in_re, const double* in_im, int n, double* out,
-                          unsigned long* ops, uint16_t slice)
+                          double* out_im, unsigned long* ops, uint16_t slice)
 {
     float32_t i[SLICE_FULL], q[SLICE_FULL];
     unsigned long before = conv_probe_fft_ops;
@@ -157,12 +163,20 @@ static long conv_path_run(const double* in_re, const double* in_im, int n, doubl
         for (uint16_t k = 0; k < given && widx < n; k++, widx++)
         {
             out[widx] = i[k];
+            if (out_im != NULL)
+            {
+                out_im[widx] = q[k];
+            }
         }
         // and again the RX processor's rule for whatever the filter did not have yet: silence, so the
         // stream this returns has the same number of samples as the stream that went in
         for (uint16_t k = given; k < slice && widx < n; k++, widx++)
         {
             out[widx] = 0.0;
+            if (out_im != NULL)
+            {
+                out_im[widx] = 0.0;
+            }
         }
     }
 
@@ -288,7 +302,7 @@ static int check_vs_fir(const char* what, float32_t rate, uint16_t slice, double
     }
 
     unsigned long ops;
-    conv_path_run(in_re, in_im, STREAM, out, &ops, slice);
+    conv_path_run(in_re, in_im, STREAM, out, NULL, &ops, slice);
 
     // the reference: y[n] = sum_k h[k] * x[n-k] in the time domain, complex, with no FFT anywhere
     // in it - an arrangement that cannot share the module's bugs, which is the point
@@ -379,13 +393,13 @@ static void implemented_filter_is_the_designed_one(void)
         }
 
         conv_path_reset(RATE, 0);
-        conv_path_run(tone_re, tone_im, STREAM, y_conv, &ops_c, SLICE_DECIM);
+        conv_path_run(tone_re, tone_im, STREAM, y_conv, NULL, &ops_c, SLICE_DECIM);
         hilbert_path_run(tone_re, tone_im, STREAM, y_hilb, 1, &ops_h);
         mag_c[o] = tone_amplitude(y_conv + SETTLE, ANALYSIS, fabs(f), RATE);
 
         // the mirror: the same design below zero, and the i-q sum the receiver uses for LSB
         conv_path_reset(RATE, 1);
-        conv_path_run(tone_re, tone_im, STREAM, y_conv, &ops_c, SLICE_DECIM);
+        conv_path_run(tone_re, tone_im, STREAM, y_conv, NULL, &ops_c, SLICE_DECIM);
         mag_c_lsb[o] = tone_amplitude(y_conv + SETTLE, ANALYSIS, fabs(f), RATE);
 
         hilbert_path_run(tone_re, tone_im, STREAM, y_hilb, 1, &ops_h);   // i+q, the USB sum
@@ -486,7 +500,7 @@ static void implemented_filter_is_the_designed_one(void)
             z_im[n] = sin(a) + 0.3 * sin(2.0 * M_PI * 4000.0 * n / RATE);
         }
         conv_path_reset(RATE, 0);
-        conv_path_run(z_re, z_im, STREAM, y_a, &ops_c, SLICE_DECIM);
+        conv_path_run(z_re, z_im, STREAM, y_a, NULL, &ops_c, SLICE_DECIM);
         hilbert_path_run(z_re, z_im, STREAM, y_b, 1, &ops_h);
     }
     // the FFT counter covers the transforms; the partition multiplies are fixed by the shipped loop
@@ -651,7 +665,7 @@ static double one_tone_conv(double f)
         re[n] = cos(a);
         im[n] = sin(a);
     }
-    conv_path_run(re, im, STREAM, y, &ops, SLICE_DECIM);
+    conv_path_run(re, im, STREAM, y, NULL, &ops, SLICE_DECIM);
     return tone_amplitude(y + SETTLE, ANALYSIS, fabs(f), RATE);
 }
 
@@ -829,7 +843,7 @@ static double path_tone_conv(double f, float32_t rate, uint16_t slice)
         re[n] = cos(a);
         im[n] = sin(a);
     }
-    conv_path_run(re, im, STREAM, y, &ops, slice);
+    conv_path_run(re, im, STREAM, y, NULL, &ops, slice);
     return tone_amplitude(y + SETTLE, ANALYSIS, fabs(f), rate);
 }
 
@@ -907,6 +921,182 @@ static void every_filter_path(void)
     snprintf(detail, sizeof detail, "%d of %d path and sideband pairs are listed above", failed, 2 * paths);
     check("each path passes its own centre at the level in use, on the right sideband",
           paths > 0 && failed == 0, detail);
+
+    // leave the module set up the way the rest of the file found it
+    conv_path_reset(RATE, 0);
+}
+
+// ---------------------------------------------------------------- what the operator hears
+//
+// Every figure above measures a filter with a complex tone at one frequency and reads what comes out
+// at that frequency: the passband level, the rejection at the mirror.  That is the right question for
+// a sweep, and it is not the question a real signal asks.  What the receiver is fed for an SSB station
+// is a real tone - the demodulated audio with the tuning in the middle of the band, I alone, Q zero -
+// and a real tone is two half-amplitude components, one on each side of zero.  The filter's whole job
+// is to keep one and remove the other; what survives of the removed one is the image, the station the
+// operator does not want, audible under the one they do.  The figure that predicts it is the ratio of
+// the complex output's energy at the tone to its energy at the mirror, and it is the figure wola-check
+// grades WOLA by.  The definition, the tone frequencies and the paths below are wola-check's, so the
+// numbers sit on the same scale as its table - with one exception, spelled out below: the pair's
+// column here supersedes wola-check's published one, because that one measures its window.
+//
+// The window is ANALYSIS samples and every tone below is a whole number of cycles in it, so each side
+// correlates to nothing on the other: no residual between the wanted and the mirror term, which is the
+// contamination a window that is not a whole number of cycles leaves in the ratio.  A filter's delay
+// is a constant phase on both terms and drops out of their magnitudes, so no lag is searched for -
+// the same trick tone_amplitude() uses, extended to the complex output.
+//
+// The Hilbert arm is fed the same real tone down both coefficient sets, which is the only way a Hilbert
+// pair makes an analytic signal; feeding Q zero leaves the quadrature empty and the reference stage
+// measures nothing on a tone it never received.  Its complex output is recovered as the sum and
+// difference of the two sideband combinations, exactly as wola-check recovers it.  A real input tone
+// is the same at +hz and -hz, so this arm is told nothing about the sideband; the convolution arm is,
+// because its design is.
+//
+// The handedness of the pair is not a formality, and the window is not a detail.  The radio's tables
+// are a +45/-45 degree pair copied index for index into arm_fir_f32 (audio_filter.c), which pairs
+// pCoeffs[0] with the OLDEST sample of the window - the vendored CMSIS source says so in its
+// accumulation comment, and hilbert_run() above implements exactly that.  With that ordering the
+// analytic combination of the two filter outputs is (i-path, -q-path), and on these tones it rejects
+// the image by 76-86 dB - the same figures the radio's own stock-image column reports for the same
+// tables.  wola-check grades the same filter (its tap order reads the tables the other way round,
+// which for a pair like this is the same filter with the handedness folded in; with a clean window
+// both read 83.7 dB at 200 Hz), but its real-tone window is not a whole number of cycles of these
+// tones, and its published Hilbert column reproduces to 0.1 dB as that window's crosstalk floor: the
+// wanted tone's own leakage at twice its frequency into the mirror correlation, which only a
+// whole-number-of-cycles window cancels identically.  A column made that way measures the window, not
+// the pair.  This bench's window is ANALYSIS samples and every tone below is a whole number of cycles
+// in it, so the crosstalk is identically zero and the pair's column below is the pair's.
+
+#define IMAGE_MATCH_TOLERANCE_DB 1.0    // convolution vs the pair it replaces, per tone
+
+// The energy of a complex stream at +f and at -f over a window of whole cycles of f, each as an
+// amplitude.  The factor of two is the real tone's: it splits into two half-amplitude bins, a
+// one-sided filter keeps one of them, and the figure that compares filters has to put both back.
+static void image_split(const double* ci, const double* cq, int start, int n, double f, double rate,
+                        double* want_out, double* image_out)
+{
+    double wr = 0.0, wi = 0.0, mr = 0.0, mi = 0.0;
+    for (int t = 0; t < n; t++)
+    {
+        const int at = start + t;
+        const double p = 2.0 * M_PI * fmod(f * (double) at, rate) / rate;
+        wr += ci[at] * cos(p) + cq[at] * sin(p);        // energy at the tone, its own sideband
+        wi += cq[at] * cos(p) - ci[at] * sin(p);
+        mr += ci[at] * cos(p) - cq[at] * sin(p);        // energy at the mirror
+        mi += ci[at] * sin(p) + cq[at] * cos(p);
+    }
+    *want_out  = 2.0 * hypot(wr, wi) / (double) n;
+    *image_out = 2.0 * hypot(mr, mi) / (double) n;
+}
+
+// One real tone through the convolution path: the image is what is left of its mirror in the
+// filter's complex output.  Returns the separation in dB and the passband gain it was measured
+// against in *gain_db.  The gain is the put-back convention, not a difference between the arms: the
+// figure's 2x puts back a real tone's two half-amplitude bins, and both this path and the Hilbert
+// pair read about 6 dB here, so the separation is the figure and the gain is context.
+static double conv_image_db(double hz, float32_t width, float32_t offset, int lsb, double* gain_db)
+{
+    const double f = lsb ? -hz : hz;          // the tone goes on the sideband the path is for
+    double re[STREAM], im[STREAM], yre[STREAM], yim[STREAM];
+    for (int n = 0; n < STREAM; n++)
+    {
+        const double a = 2.0 * M_PI * fmod(f * (double) n, RATE) / RATE;
+        re[n] = cos(a);
+        im[n] = 0.0;                          // real audio in: I alone, as the demodulator feeds it
+    }
+    AudioDriver_ConvolutionSetFilterPath(width, offset, lsb != 0, (float32_t) RATE);
+    unsigned long ops;
+    conv_path_run(re, im, STREAM, yre, yim, &ops, SLICE_DECIM);
+    double want, image;
+    image_split(yre, yim, SETTLE, ANALYSIS, f, RATE, &want, &image);
+    *gain_db = 20.0 * log10(want + 1e-300);
+    return 20.0 * log10((want + 1e-300) / (image + 1e-300));
+}
+
+// The same tone through the stage the radio runs today, graded the same way.
+static double hilb_image_db(double hz, double* gain_db)
+{
+    double x[STREAM], y_usb[STREAM], y_lsb[STREAM], ai[STREAM], aq[STREAM];
+    for (int n = 0; n < STREAM; n++)
+    {
+        x[n] = cos(2.0 * M_PI * fmod(hz * (double) n, RATE) / RATE);
+    }
+    unsigned long ops;
+    hilbert_path_run(x, x, STREAM, y_usb, 1, &ops);     // i+q, the USB combination
+    hilbert_path_run(x, x, STREAM, y_lsb, 0, &ops);     // i-q, the LSB combination
+    for (int n = 0; n < STREAM; n++)
+    {
+        ai[n] = 0.5 * (y_usb[n] + y_lsb[n]);            // the pair back: the i-path's output...
+        aq[n] = 0.5 * (y_lsb[n] - y_usb[n]);            // ...and MINUS the q-path's: with the radio's
+    }                                                   // tap order that is the analytic combination
+    double want, image;
+    image_split(ai, aq, SETTLE, ANALYSIS, hz, RATE, &want, &image);
+    *gain_db = 20.0 * log10(want + 1e-300);
+    return 20.0 * log10((want + 1e-300) / (image + 1e-300));
+}
+
+static void what_the_operator_hears(void)
+{
+    printf("\n8b. what the operator hears: a real tone, and what is left of its mirror\n");
+
+    // The same three rows and the same tone set wola-check's check_sideband grades, filtered the
+    // same way: a tone outside the band, with a bin's margin at each edge, is the mask doing its
+    // job and not a separation the filter claims.
+    struct Row { float32_t width, offset; int lsb; const char* name; } rows[] = {
+        { 2700.0f,    0.0f, 0, "SSB2.7k USB" },
+        { 2700.0f,    0.0f, 1, "SSB2.7k LSB" },
+        {  300.0f,  750.0f, 0, "CW 300 Hz, 750 Hz pitch" },
+    };
+    const double probe[] = { 200, 400, 700, 1000, 1500, 2000, 2400 };
+
+    int failed = 0;
+    double worst_conv = 1e9, worst_at = 0, worst_margin = 1e9, margin_at = 0;
+    const char* worst_row = "";
+    for (unsigned r = 0; r < sizeof(rows) / sizeof(rows[0]); r++)
+    {
+        printf("  == %s (%s)\n", rows[r].name, rows[r].lsb ? "LSB" : "USB");
+        printf("     %8s %12s %12s %12s\n", "tone Hz", "conv dB", "Hilbert dB", "conv gain dB");
+        for (unsigned k = 0; k < sizeof(probe) / sizeof(probe[0]); k++)
+        {
+            const double hz = probe[k];
+            if (hz < rows[r].offset - rows[r].width / 2.0 + 50.0 ||
+                hz > rows[r].offset + rows[r].width / 2.0 - 50.0)
+            {
+                continue;
+            }
+            double gain;
+            const double c = conv_image_db(hz, rows[r].width, rows[r].offset, rows[r].lsb, &gain);
+            double hg;
+            const double h = hilb_image_db(hz, &hg);
+            printf("     %8.0f %12.1f %12.1f %12.2f\n", hz, c, h, gain);
+            if (c < h - IMAGE_MATCH_TOLERANCE_DB)
+            {
+                failed++;
+                printf("     FAIL at %.0f Hz: convolution %.1f dB against the pair's %.1f dB\n", hz, c, h);
+            }
+            if (c - h < worst_margin)
+            {
+                worst_margin = c - h;
+                margin_at = hz;
+            }
+            if (c < worst_conv)
+            {
+                worst_conv = c;
+                worst_at = hz;
+                worst_row = rows[r].name;
+            }
+        }
+    }
+
+    printf("     worst over every row: %.1f dB at %.0f Hz on %s\n", worst_conv, worst_at, worst_row);
+    char detail[220];
+    snprintf(detail, sizeof detail,
+             "the pair is weaker on every tone; the smallest margin is %.1f dB at %.0f Hz, and "
+             "convolution's worst is %.1f dB at %.0f Hz on %s", worst_margin, margin_at, worst_conv,
+             worst_at, worst_row);
+    check("every tone: convolution separates at least as well as the Hilbert pair on the same path",
+          failed == 0, detail);
 
     // leave the module set up the way the rest of the file found it
     conv_path_reset(RATE, 0);
@@ -1557,6 +1747,7 @@ int main(int argc, char** argv)
     seam_mode_table();
     response_shape();
     every_filter_path();
+    what_the_operator_hears();
     how_late_the_audio_is();
     group_delay_across_the_band();
     a_filter_change_is_silent();

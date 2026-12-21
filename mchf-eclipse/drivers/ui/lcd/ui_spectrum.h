@@ -239,9 +239,11 @@ typedef struct SpectrumDisplay
     uint16_t waterfall_colours[NUMBER_WATERFALL_COLOURS+1];  // palette of colors for waterfall data
     // uint8_t (*waterfall)[SPECTRUM_WIDTH];	//pointer to waterfall memory
     uint8_t repeatWaterfallLine;				//line repeating count for waterfall size grater than number of data lines in waterfall array
-    // uint8_t  waterfall[WATERFALL_MAX_LINES*SPECTRUM_WIDTH];    // circular buffer used for storing waterfall data - remember to increase this if the waterfall is made larger!
-    uint8_t  waterfall[(WATERFALL_HEIGHT+10)*256];    // circular buffer used for storing waterfall data - remember to increase this if the waterfall is made larger!
-    uint32_t waterfall_frequencies[(WATERFALL_HEIGHT+10)]; // we reserve hopefully enough frequency stores here. We store for each line in waterfall the center frequency of it.
+    // The waterfall pixel buffer and the per-line centre frequencies are no longer in this struct.
+    // They were the largest part of it (20.5 kB of the 34 kB sd occupied) and the audio interrupt never
+    // touches them - the ISR side writes only FFT_RingBuffer, samp_ptr and reading_ringbuffer - so while
+    // sd carries __MCHF_SPECIALMEM they held CCM hostage from the least contended data in the radio.
+    // They live as file-scope arrays in ui_spectrum.c, in ordinary SRAM.
     //uint8_t wfall_DrawDirection;	//0=upward (water fountain), 1=downward (real waterfall)
     uint32_t wfall_line;        // pointer to current line of waterfall data
     uint32_t wfall_size;        // vertical size of the waterfall data (number of stored fft results)
@@ -272,6 +274,17 @@ typedef struct SpectrumDisplay
 
 // Spectrum display
 extern SpectrumDisplay      sd;
+
+#ifdef SPECTRUM_MEASURE
+// What one spectrum frame costs in DWT cycles, per step of UiSpectrum_RedrawSpectrum(); the
+// definitions and the reasoning are in ui_spectrum.c. Build with -DSPECTRUM_MEASURE, read on the
+// radio, ship without it.
+extern volatile uint32_t spec_meas_win_cyc_max;     // state 0: ring copy + window function
+extern volatile uint32_t spec_meas_fft_cyc_max;     // state 1: arm_cfft_f32, the transform
+extern volatile uint32_t spec_meas_mag_cyc_max;     // state 2: arm_cmplx_mag_f32
+extern volatile uint32_t spec_meas_avg_cyc_max;     // state 3: averaging passes + dBm
+extern volatile uint32_t spec_meas_fft_cyc_last;    // the most recent FFT pass
+#endif
 
 #define MinimumScopeSize 24
 #define MinimumWaterfallSize 16
