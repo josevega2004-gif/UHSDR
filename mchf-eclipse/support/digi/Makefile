@@ -409,6 +409,23 @@ capture-check: digi_bench
 fixture-check:
 	@python3 fixture_check.py
 
+# Every file the firmware's comments and this bench's records cite under support/digi/ has to be in
+# the tree. The WOLA figures spent weeks citing wola_probe.c, which lived on another branch while the
+# headers that quoted its numbers shipped on this one - a reference to a bench that is not checked
+# out is a measurement nobody can repeat, and nothing but a check catches it, because the citation
+# compiles fine either way. Read with git grep so the tracked tree is what is graded, not whatever
+# is lying around the working directory (the ':/' magic keeps the pathspec at the repository root
+# however deep the make runs from); a trailing full stop or parenthesis from the sentence the
+# reference sits in is stripped, since the reference is prose, not a path.
+refs-check:
+	@status=0; \
+	for ref in $$(git grep -h -oE 'support/digi/[A-Za-z0-9_][A-Za-z0-9_./-]*' -- ':/mchf-eclipse' \
+		| sed 's/[.,)]*$$//' | sort -u); do \
+		[ -e "$${ref#support/digi/}" ] || { echo "missing: $$ref is cited in the tree but not in it"; status=1; }; \
+	done; \
+	if [ $$status -eq 0 ]; then echo "ok    every support/digi/ file the tree cites is in the tree"; fi; \
+	exit $$status
+
 clean:
 	rm -f digi_bench digi_bench-break-rx convolution_probe wola_probe *.o *.d *.wav *.pgm .convolution_defs .wola_defs filter_paths.gen.c
 # fixtures/ is untouched on purpose: the on air recording is tracked, not a build product

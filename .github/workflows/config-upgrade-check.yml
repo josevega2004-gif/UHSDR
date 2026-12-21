@@ -292,6 +292,23 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi convolution-check
 
+      # USE_WOLA_FILTER is, like USE_CONVOLUTION, an RX filter no shipping configuration builds, and
+      # its figures are graded, not quoted: the probe drives the shipped module's own seam the way the
+      # interrupt and the PendSV do, checks the delay against the window, and asserts the separation
+      # floor audio_wola.h names. Its starvation step stalls the worker on purpose, because a broken
+      # frame label hides completely behind a worker that keeps up.
+      - name: Grade the WOLA RX filter through its seam
+        working-directory: mchf-eclipse
+        run: make -C support/digi wola-check
+
+      # The filters' and the modes' records cite the benches that measured them, by path. A citation
+      # to a file this tree does not carry is a measurement nobody can repeat (the WOLA figures once
+      # shipped citing a probe that lived on another branch), and it compiles fine either way, so
+      # only a check catches it.
+      - name: Check every cited support/digi file is in the tree
+        working-directory: mchf-eclipse
+        run: make -C support/digi refs-check
+
       # The IIR/AGC section measures every after-AGC top and stock deficit within 0.002 dB of
       # nominal across 31 station levels, with the positive-deficit set on the same eight n/c rows.
       # This checks the 0 dB row against --chain and the 5 dB reference rise, and fails past 0.01 dB,
