@@ -55,6 +55,54 @@ make -C support/digi fixture-check  # do fixtures/MANIFEST.md's numbers still de
                             # the same recorded input for the other modes; leading silence is
                             # trimmed and the start is searched across one symbol
 ```
+## Contents
+
+This file is the log of what the bench established, in the order the work happened; the index below is the way in. Every entry is measured or graded - a number in this file has a `make` target behind it or says why it cannot.
+
+- [Which modem is where](#which-modem-is-where)
+- [The capture gate, `capture-check`](#the-capture-gate-capture-check)
+- [Recorded input for NAVTEX, Hell, MFSK16, MFSK8 and Olivia](#recorded-input-for-navtex-hell-mfsk16-mfsk8-and-olivia)
+- [What is real and what is scaffolding](#what-is-real-and-what-is-scaffolding)
+- [Facts about the RTTY modem this bench established](#facts-about-the-rtty-modem-this-bench-established)
+- [Baseline, `make -C support/digi rtty`](#baseline-make--c-supportdigi-rtty)
+- [Shift setting, `make -C support/digi rtty-shift`](#shift-setting-make--c-supportdigi-rtty-shift)
+- [Symbol clock, `clk` rows](#symbol-clock-clk-rows)
+- [Tuning error, and what our own reference is worth](#tuning-error-and-what-our-own-reference-is-worth)
+- [Weather fax, `make -C support/digi wefax`](#weather-fax-make--c-supportdigi-wefax)
+- [Where the spectrum frame's processor time goes](#where-the-spectrum-frames-processor-time-goes)
+- [Future source of real test samples: public WebSDR receivers](#future-source-of-real-test-samples-public-websdr-receivers)
+- [First live decode through this harness](#first-live-decode-through-this-harness)
+- [The on air case, `make rtty-ddk2`](#the-on-air-case-make-rtty-ddk2)
+- [Reading a take: `fixture-align`, `rtty-trace` and the other two verbs](#reading-a-take-fixture-align-rtty-trace-and-the-other-two-verbs)
+- [NAVTEX / SITOR-B, `make -C support/digi navtex`](#navtex--sitor-b-make--c-supportdigi-navtex)
+- [Hellschreiber, `make -C support/digi hell`](#hellschreiber-make--c-supportdigi-hell)
+- [Streaming Hellschreiber, `make -C support/digi hell-stream`](#streaming-hellschreiber-make--c-supportdigi-hell-stream)
+- [MFSK16, `make -C support/digi mfsk16`](#mfsk16-make--c-supportdigi-mfsk16)
+- [MFSK8, `make -C support/digi mfsk8`](#mfsk8-make--c-supportdigi-mfsk8)
+- [Olivia, `make -C support/digi olivia`](#olivia-make--c-supportdigi-olivia)
+- [Receiving a DWD teletype station on the radio](#receiving-a-dwd-teletype-station-on-the-radio)
+- [Where this goes next](#where-this-goes-next)
+- [Mode identification, `./digi_bench gate-check`](#mode-identification-digi_bench-gate-check)
+- [Streaming SITOR-B, `./digi_bench sitor-stream`](#streaming-sitor-b-digi_bench-sitor-stream)
+- [The convolution RX filter, `make -C support/digi convolution-check`](#the-convolution-rx-filter-make--c-supportdigi-convolution-check)
+- [The WOLA filter, `USE_WOLA_FILTER`](#the-wola-filter-use_wola_filter)
+- [The streaming SITOR-B receiver, rewritten around what the mode actually gives away](#the-streaming-sitor-b-receiver-rewritten-around-what-the-mode-actually-gives-away)
+- [NAVTEX in the radio, `USE_NAVTEX`](#navtex-in-the-radio-use_navtex)
+- [Hellschreiber in the radio, `USE_HELL_PROCESSOR`](#hellschreiber-in-the-radio-use_hell_processor)
+- [MFSK in the radio, `USE_MFSK_PROCESSOR`](#mfsk-in-the-radio-use_mfsk_processor)
+- [Olivia, streamed: `drivers/digi/olivia_rx.c`, graded by `make olivia-stream`](#olivia-streamed-driversdigiolivia_rxc-graded-by-make-olivia-stream)
+- [Is the -48 dB image limit a number, or is it a curve? `make iqi`](#is-the--48-db-image-limit-a-number-or-is-it-a-curve-make-iqi)
+- [What the estimator itself is worth, `make iqi-est`](#what-the-estimator-itself-is-worth-make-iqi-est)
+- [What an eight-tap equaliser actually reaches, `make iqi-lms`](#what-an-eight-tap-equaliser-actually-reaches-make-iqi-lms)
+- [What the second branch of a widely-linear equaliser is worth, `make iqi-wl`](#what-the-second-branch-of-a-widely-linear-equaliser-is-worth-make-iqi-wl)
+- [The same curve from band noise, `make iqi-noise`](#the-same-curve-from-band-noise-make-iqi-noise)
+- [The captures never measured the corrector, and now one does](#the-captures-never-measured-the-corrector-and-now-one-does)
+- [The curve is the even part of the leak, so it cannot size an equaliser](#the-curve-is-the-even-part-of-the-leak-so-it-cannot-size-an-equaliser)
+- [The second band is not like the first](#the-second-band-is-not-like-the-first)
+- [The carrier sweep, `make iqwav-tone FILES=...`](#the-carrier-sweep-make-iqwav-tone-files)
+
+---
+
 
 ## Which modem is where
 
