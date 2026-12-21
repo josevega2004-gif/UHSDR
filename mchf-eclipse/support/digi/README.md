@@ -55,6 +55,7 @@ make -C support/digi fixture-check  # do fixtures/MANIFEST.md's numbers still de
                             # the same recorded input for the other modes; leading silence is
                             # trimmed and the start is searched across one symbol
 ```
+
 ## Contents
 
 This file is the log of what the bench established, in the order the work happened; the index below is the way in. Every entry is measured or graded - a number in this file has a `make` target behind it or says why it cannot.
