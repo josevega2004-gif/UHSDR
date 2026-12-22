@@ -1,7 +1,7 @@
 # Binaries
 
 Built from this tree at 8e6e900e ("wspra: write down the seam a firmware TX would use, so it is not derived twice"),
-with arm-none-eabi-gcc , the same
+with arm-none-eabi-gcc 14.2.1 (Debian 15:14.2.rel1-1), the same
 variant matrix the build workflow runs, collected into this directory with the
 release job's naming rules (the small and the ili9486 builds keep their variant
 in the name; the lapwing image keeps it too, after its own transceiver id).
