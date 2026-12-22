@@ -170,7 +170,17 @@ static void wola_make_window(void)
     for (int t = 0; t < WOLA_FFT_SIZE; t++)
     {
         const float32_t x = 2.0f * PI * (float32_t) t / (float32_t) WOLA_FFT_SIZE;
+#ifdef WOLA_WINDOW_HANN
+        // The periodic Hann. Its argument over the Blackman is in the seam, not the window: at a
+        // half-frame overlap w[t] + w[t+H] is exactly 1 by identity, so the synthesis division the
+        // Blackman needs (see wola_high_prio_body) does not exist. Whether that trade - 512 fewer
+        // divisions per frame against whatever the shallower window costs in rejection - is worth
+        // taking is not an argument but a measurement, and the probe grades both (WOLA_WINDOW_HANN).
+        wob.window[t] = 0.5f - 0.5f * arm_cos_f32(x);
+#else
+        // Blackman: the deeper window, and the reason a synthesis division exists at all.
         wob.window[t] = 0.42f - 0.5f * arm_cos_f32(x) + 0.08f * arm_cos_f32(2.0f * x);
+#endif
     }
     wola_window_made = true;
 }
@@ -360,12 +370,17 @@ static void wola_high_prio_body(void)
     // the noise this filter used to make.  Blackman is why a division is needed at all: at 50 %
     // overlap w[t] + w[t+H] is not 1, it ripples between 0.68 and 1.  The window is periodic
     // (2*pi*t/N, not N-1), so w[0] + w[H] is exactly 1 and the division is never by zero.
+#ifndef WOLA_WINDOW_HANN
     for (int t = 0; t < WOLA_FFT_SIZE; t++)
     {
         const float32_t scale = 1.0f / (wob.window[t] + wob.window[(t + WOLA_HOP) % WOLA_FFT_SIZE]);
         f[2 * t]     *= scale;
         f[2 * t + 1] *= scale;
     }
+#endif
+    // WOLA_WINDOW_HANN needs no pass at all: its own halves sum to 1, so syn[t] is 1 everywhere and
+    // the transform output already is the synthesis. That is the 512 divisions per frame the build
+    // choice buys or forgoes; the probe prices what each window rejects.
     // Overlap-add, the one place the halves can be confused.  Frame k's first half belongs to block k,
     // whose second half the previous pass saved; frame k's second half belongs to block k+1 and is
     // saved for the next pass.  Both halves are windowed with their own offset (n and n+H).

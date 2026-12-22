@@ -3287,6 +3287,25 @@ wola_meas_design_cyc_max       AudioDriver_WolaSetFilterPath(), RX processor hel
 
 Costs one clock read per call: measure with it on, ship with it off.
 
+#### The window, measured and not changed
+
+The synthesis division the Blackman needs is 512 divisions per frame, two per output sample - the
+only part of the filter that is neither a multiply-add nor a transform. Hann at a half-frame overlap
+sums to 1 by identity, needs no division at all, and keeps the mask doing the rejection, so the
+question is only what the shallower window costs. Measured with `make -C support/digi wola-check
+EXTRA_DEFS='-DWOLA_WINDOW_HANN'`, against the same run without it:
+
+| worst-case SSB separation | CW 300 Hz | edges | passband |
+|---|---|---|---|
+| Blackman 89.8 dB | 139.8 dB | identical | identical |
+| Hann       80.3 dB | 130.1 dB | identical | identical |
+
+Nine and a half dB of digital margin for two divisions per sample, on a filter that already runs at
+0.41x the Hilbert pair's arithmetic. Kept Blackman: the arithmetic is not the constraint, and the
+rejection margin is free. `WOLA_WINDOW_HANN` stays a build choice for a processor that does feel the
+divisions - the floor is 65 dB and both windows clear it by a wide margin, so on weaker hardware the
+code is already the answer rather than a change.
+
 #### The procedure, and what to write down
 
 None of this can be done from the host bench: DWT cycles only exist on the target. Do it in this order
