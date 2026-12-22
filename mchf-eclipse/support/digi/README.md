@@ -3306,6 +3306,13 @@ rejection margin is free. `WOLA_WINDOW_HANN` stays a build choice for a processo
 divisions - the floor is 65 dB and both windows clear it by a wide margin, so on weaker hardware the
 code is already the answer rather than a change.
 
+The cheap corner of the trade space is also measured and is not an option: at N=256 Hann drops the
+worst-case SSB separation to 55.9 dB and fails the 65 dB floor outright (Blackman at 256 holds 77.9).
+The size change and the window change are not independent levers - the deep window is what lets the
+size come down - so 512 Blackman is the one point that is simultaneously affordable and above the
+floor with margin, and the alternatives are 512 Hann on a division-limited processor and nothing
+else.
+
 #### The procedure, and what to write down
 
 None of this can be done from the host bench: DWT cycles only exist on the target. Do it in this order
