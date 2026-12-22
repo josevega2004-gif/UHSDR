@@ -105,3 +105,21 @@ the power to be in the table, or the reported level is a lie. Both belong to the
 
 Transmitting is a licensed activity. Whatever is built on this must be off by default, must be
 switched on deliberately, and must not be left running unattended.
+
+### The seam a firmware TX would use, and what is still missing
+
+Assessed with this port in mind; written down so it is not derived twice. What the tree already
+has: this encoder compiles for the target untouched (`wspra.c`/`nhash.c` are dependency-free C,
+see the file header); `softdds_setFreqDDS()` carries a `smooth` path that deliberately does not
+reset the phase accumulator across a frequency change - its own comment names WSPR - so per-symbol
+tone steps are phase-continuous by construction, at a resolution of rate/2^32 = 2.8e-6 Hz at 12 kHz
+against the 1.4648 Hz symbol spacing; and `CwGen_ProcessIambic()` is the template for generating an
+IQ carrier in the TX audio path, WSPR differing only in never unkeying between symbols.
+
+What is missing, in order of weight: symbol timing (one symbol per two WSPR 12 kHz blocks, started
+on an even UTC minute, 162 of them - the RTC and the audio ISR's block counter between them); an
+operator config, because a callsign, a grid and a power level are per-station and the firmware
+stores none of them today, so this is a config-layout change with the migration discipline the
+guard in CI enforces; and a deliberate, defaulted-off switch to reach it from the panel. None of
+that is hard alone; all of it belongs together, and none of it should ship without a radio to hear
+that it keys and unkeys exactly on the minute.
