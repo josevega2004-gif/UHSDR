@@ -4040,14 +4040,24 @@ cycles-per-operation model, and it buys back the drift that otherwise accumulate
 transmitting - most visibly on a weak-signal band at night, which is exactly when a station finally
 arriving is heard with its opposite sideband on top of it.
 
-**A band change now drops the learned coefficients.** `M_c1`/`M_c2` are one global pair, and
-`adb.iq_corr` used to survive a band change because it was only cleared by
+**A band change now drops the learned coefficients - and remembers them per band.** `M_c1`/`M_c2`
+are one global pair, and `adb.iq_corr` used to survive a band change because it was only cleared by
 `AudioDriver_SetProcessingChain`, i.e. by a mode or filter-width change. `RadioManagement_ChangeFrequency`
-now calls `AudioDriver_ResetRxIqCorrection()` while receiving when the band or the switched RF filter
-bank changes, so each band starts at unity and the loop re-learns from that band's own statistics. A
+now calls `AudioDriver_IqCorrectionBandChange()` while receiving when the band or the switched RF filter
+bank changes, so each band starts cold and the loop re-learns from that band's own statistics. A
 quiet new band then stays at unity instead of carrying the previous band's mismatch, which the pause
 gate would otherwise freeze into place. This does not make the correction a per-band calibration; it
 only stops one band's answer from being applied to the next.
+
+The global pair is also given a session memory, so *dropping* does not mean *forgetting*: the pair
+the outgoing front end learned is saved into a table keyed by (band, RF filter bank) once it has seen
+enough signal to be past the lowpass's early noise (`IQ_CORR_WARM_UPDATES` accepted blocks), and a
+band revisited in the same session is warm-started from its own entry instead of unity - so the quiet
+band you return to is still corrected, which the drop alone never achieved. First visits and
+suspect entries fall back to the cold reset. Session only, no EEPROM, no config version bump: the
+loop refines whatever it is handed, so a warm start needs no more persistence than the conversation
+it learned in. Persisting the table would be the natural next step and is a config-layout question,
+not a DSP one.
 
 **Averaging the moments longer does not help.** `whole` (sum the 32-sample moments raw across a full
 time constant, divide once) is worse than `auto` on every row: on the voice rows the corrected sign

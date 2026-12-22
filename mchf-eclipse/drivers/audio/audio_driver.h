@@ -189,6 +189,8 @@ typedef struct
     float32_t               teta3_old;
     float32_t               M_c1;
     float32_t               M_c2;
+    uint16_t                updates;    // blocks that moved the estimate since the last reset:
+                                        // what tells a remembered band's pair from a just-reset one
 } iq_correction_data_t;
 
 typedef  float32_t audio_block_t[AUDIO_BLOCK_SIZE];
@@ -712,7 +714,8 @@ extern lLMS leakyLMS;
 // Exports
 void AudioDriver_Init(void);
 void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr);
-void AudioDriver_ResetRxIqCorrection(void);
+void AudioDriver_IqCorrectionBandChange(uint32_t old_band, uint8_t old_filter,
+                                        uint32_t new_band, uint8_t new_filter);
 int32_t AudioDriver_GetTranslateFreq(void);
 void AudioDriver_SetSamPllParameters (void);
 

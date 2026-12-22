@@ -724,21 +724,62 @@ static void AudioDriver_SetRxIqCorrection()
     adb.iq_corr.teta1_old = 0.0;
     adb.iq_corr.teta2_old = 0.0;
     adb.iq_corr.teta3_old = 0.0;
+    adb.iq_corr.updates = 0;
 }
 
-/**
- * @brief Forget the automatic I/Q corrector's learned coefficients.
- *
- * The automatic branch converges on one analogue front end's gain/phase mismatch, and
- * M_c1/M_c2 are a single global pair rather than a per-band table. Carrying them into a
- * different band or RF filter bank therefore applies the previous front end's correction
- * to the new one. Reset to unity when that happens; the loop re-learns from the new band's
- * own statistics whenever it carries signal, and a quiet band is left uncorrected instead
- * of being corrected with another band's coefficients.
- */
-void AudioDriver_ResetRxIqCorrection(void)
+// A per-band memory for the corrector, keyed by the two things that define one analogue front end:
+// the band's mode and the switched RF filter bank it was learned on. The automatic loop converges on
+// a pair of coefficients in tens of milliseconds of signal - and then throws them away at every band
+// change, because a single global pair cannot survive a different front end. A band revisited
+// therefore starts from unity and, if it is quiet, stays there: corrected for nothing, when its own
+// correction was known an hour ago. This table is the pair's memory - session only, no EEPROM, and
+// deliberately not a config version bump: the loop refines whatever it is given, so a warm start
+// needs no more persistence than the conversation it learned in.
+typedef struct
 {
+    float32_t M_c1;
+    float32_t M_c2;
+    uint16_t  updates;      // learning blocks the pair behind this entry saw, 0 = never learned
+} iq_band_corr_entry_t;
+
+#define IQ_CORR_BAND_SLOTS      (BAND_MODE_GEN + 1)
+#define IQ_CORR_FILTER_SLOTS    (COUPLING_MAX)
+// A pair is only remembered once the loop has had enough signal to be past its wildest early
+// estimates: teta moves at a 0.003 lowpass per accepted block, so the first tens of blocks are noise
+// dressed as statistics, and a pair remembered from those is a worse starting point than unity.
+#define IQ_CORR_WARM_UPDATES    128
+
+static iq_band_corr_entry_t iq_band_corr[IQ_CORR_BAND_SLOTS][IQ_CORR_FILTER_SLOTS];
+
+/**
+ * @brief Hand the corrector from one front end to the next: remember the old pair, warm-start the new.
+ *
+ * Called from the band-change path in RadioManagement_ChangeFrequency() with the outgoing and the
+ * incoming (band, RF filter bank) keys - the two things the analogue mismatch actually belongs to.
+ * The outgoing pair is remembered only if it learned on real signal; the incoming one is restored
+ * only if it is remembered warm, so a first visit and a remembered-but-suspect entry both fall back
+ * to the cold reset the single global pair used to get.
+ */
+void AudioDriver_IqCorrectionBandChange(uint32_t old_band, uint8_t old_filter,
+                                        uint32_t new_band, uint8_t new_filter)
+{
+    const bool old_known = (old_band < IQ_CORR_BAND_SLOTS) && (old_filter < IQ_CORR_FILTER_SLOTS);
+    const bool new_known = (new_band < IQ_CORR_BAND_SLOTS) && (new_filter < IQ_CORR_FILTER_SLOTS);
+
+    if (old_known && adb.iq_corr.updates >= IQ_CORR_WARM_UPDATES)
+    {
+        iq_band_corr[old_band][old_filter].M_c1    = adb.iq_corr.M_c1;
+        iq_band_corr[old_band][old_filter].M_c2    = adb.iq_corr.M_c2;
+        iq_band_corr[old_band][old_filter].updates = adb.iq_corr.updates;
+    }
+
     AudioDriver_SetRxIqCorrection();
+
+    if (new_known && iq_band_corr[new_band][new_filter].updates >= IQ_CORR_WARM_UPDATES)
+    {
+        adb.iq_corr.M_c1 = iq_band_corr[new_band][new_filter].M_c1;
+        adb.iq_corr.M_c2 = iq_band_corr[new_band][new_filter].M_c2;
+    }
 }
 
 
@@ -2461,6 +2502,10 @@ static void AudioDriver_RxHandleIqCorrection(float32_t* i_buffer, float32_t* q_b
             adb.iq_corr.teta1_old = adb.iq_corr.teta1;
             adb.iq_corr.teta2_old = adb.iq_corr.teta2;
             adb.iq_corr.teta3_old = adb.iq_corr.teta3;
+            if (adb.iq_corr.updates < 0xFFFFu)     // how much signal the pair has seen, for the
+            {                                      // per-band memory that outlives the band change
+                adb.iq_corr.updates++;
+            }
         }
         adb.iq_corr.teta1 = 0.0;
         adb.iq_corr.teta2 = 0.0;
