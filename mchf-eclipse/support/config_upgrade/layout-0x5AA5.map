@@ -1,4 +1,4 @@
-# The id -> word map below word 422 that CONFIG_LAYOUT_VERSION_MAGIC 0x5AA5 wrote.
+# The id -> word map below word 423 that CONFIG_LAYOUT_VERSION_MAGIC 0x5AA5 wrote.
 # One "word owner" line per claimed word. Rewritten by "make layout-record".
 # A "(was <name>)" suffix records a value that kept its word and got another name,
 # so the translation of the previous layout still finds it.
@@ -334,4 +334,5 @@
 419 EEPROM_RX_IQ_15M_PHASE_BALANCE
 420 EEPROM_RX_IQ_10M_UP_GAIN_BALANCE
 421 EEPROM_RX_IQ_10M_UP_PHASE_BALANCE
-#digest f7ef969548c513400f76ac3b03dbbed6367bf3b6c1353912d194496cdf0f8335
+422 EEPROM_CAT_PROTOCOL
+#digest b45f985624e05ec4665894c4456f0407503d93d612acba18faee7738bd6c9ab0
