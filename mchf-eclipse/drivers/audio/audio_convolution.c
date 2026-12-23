@@ -1096,7 +1096,38 @@ void AudioDriver_ConvolutionSetLowCut(float32_t hz)
 //                         path's own IIR - which still runs after this filter - is centred there.
 //   lsb                   the band below zero instead of above it
 //   samplerate            the rate the blocks are handed over at
+//
+// The band this computes can only ever reach zero, never cross it: offset 0 is the documented
+// "band reaches zero" convention, so a band symmetric about DC - the whole double sideband, which
+// is what an envelope demodulator needs - cannot be asked for through this signature.  Bands like
+// that go through AudioDriver_ConvolutionSetFilterBand() below, which takes the edges directly.
 void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_hz, bool lsb, float32_t samplerate)
+{
+    const float32_t centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
+    float32_t lo = centre - width_hz / 2.0f;
+    const float32_t hi = centre + width_hz / 2.0f;
+
+    // the band's lower edge as this module will design it, i.e. after the low cut has been applied
+    const float32_t band_low = lo;
+    bool narrow = false;
+    if (CONVOLUTION_CW_BLOCK_DIVISOR > 1)
+    {
+        narrow = (band_low - conv_low_cut_hz) > 1.0f;
+    }
+
+    if (lo < conv_low_cut_hz)
+    {
+        lo = conv_low_cut_hz;
+    }
+
+    AudioDriver_ConvolutionSetFilterBand(lsb ? -hi : lo, lsb ? -lo : hi, narrow, samplerate);
+}
+
+// The design itself, taking the band edges directly: f_low and f_high in hertz at the samplerate
+// the blocks arrive at, the sideband already expressed by which side of zero they sit on.  This is
+// how the AM and SAM chains ask for [-W, W]: the carrier at DC is the envelope's information, and
+// a band whose edge sits on DC hands it to the designer's half-gain point instead.
+void AudioDriver_ConvolutionSetFilterBand(float32_t f_low, float32_t f_high, bool narrow, float32_t samplerate)
 {
     // the band the masks in cob.fmask were last made for
     static bool designed = false;
@@ -1148,16 +1179,8 @@ void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_h
     // "LPF" entries, which are SSB as well as CW) keeps the long block whatever mode it is used in,
     // because at 64 measured on this bench 13 of the 29 such paths pass DC no better than the Hilbert
     // pair does and some pass it 1.9 dB louder - the low edge needs the response length.  That is the
-    // measured reason this is a decision per path and not per mode.
-    bool narrow = false;
-    if (CONVOLUTION_CW_BLOCK_DIVISOR > 1)
-    {
-        // the band's lower edge as this module will design it, i.e. after the low cut has been applied
-        const float32_t band_centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
-        const float32_t band_low = band_centre - width_hz / 2.0f;
-        narrow = (band_low - conv_low_cut_hz) > 1.0f;
-    }
-
+    // measured reason this is a decision per path and not per mode.  The wrapper computes it from
+    // the pre-clamp band edge; a band-level caller decides for itself and passes it down.
     cbs.size = FFT_CONVOLUTION_SIZE / 2;
     if (narrow)
     {
@@ -1177,19 +1200,6 @@ void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_h
     }
     cbs.nfor = cbs.nc / cbs.size;
     cbs.buffidx = 0;
-
-    const float32_t centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
-    float32_t lo = centre - width_hz / 2.0f;
-    const float32_t hi = centre + width_hz / 2.0f;
-    if (lo < conv_low_cut_hz)
-    {
-        lo = conv_low_cut_hz;
-    }
-
-    // low edge first on either side of zero: handed over the other way round the designer's
-    // bandwidth is negative and every tap changes sign
-    const float32_t f_low = lsb ? -hi : lo;
-    const float32_t f_high = lsb ? -lo : hi;
 
     // The processing chain is set up again for many reasons that leave the band alone - every step
     // of a DSP setting in the menu is one - and a design is a few thousand logarithms and sines, so

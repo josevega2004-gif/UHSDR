@@ -514,6 +514,18 @@ $(FILTER_TABLE_OBJS): %.o: $(LIBDIR)/filters/%.c $(LIBDIR)/filters/filters.h $(C
 convolution_probe: convolution_probe.o convolution_fft.o filter_paths.o $(FILTER_TABLE_OBJS)
 	$(CC) $(LINKFLAGS) -o $@ $^ -lm
 
+# The AM probe: what the convolution chain does to a broadcast signal - the carrier against the
+# low cut, the envelope demod the radio runs, and the exalted-carrier second harmonic measured
+# against a double-sideband mask.  Same arrangement as the convolution probe, text include and all.
+am_probe: am_probe.o convolution_fft.o filter_paths.o $(FILTER_TABLE_OBJS)
+	$(CC) $(LINKFLAGS) -o $@ $^ -lm
+
+am_probe.o: am_probe.c $(LIBDIR)/audio_convolution.c $(LIBDIR)/audio_convolution.h \
+        $(LIBDIR)/audio_driver.h $(LIBDIR)/audio_filter.h $(LIBDIR)/filters/filters.h \
+        ../../hardware/uhsdr_demod_modes.h \
+        $(SHIM)/uhsdr_board.h $(SHIM)/arm_math.h $(SHIM)/arm_const_structs.h $(CONV_STAMP)
+	$(CC) $(CFLAGS) $(DEFINES) $(CONV_DEFS) $(CONV_INC) -c -o $@ am_probe.c
+
 # Everything the probe compiles in as text or includes, spelled out: it evaluates CONVOLUTION_USED_FOR,
 # which lives in audio_driver.h, and the mode values behind it, so a header change that is not listed
 # here leaves the probe checking a stale object.  A mutation of that macro sat unnoticed behind exactly

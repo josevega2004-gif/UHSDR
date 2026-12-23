@@ -1304,11 +1304,23 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // 24 kHz, the exact drift this rate exists to prevent.
         const float32_t conv_rate = RX_FILTER_RATE;
 
-        // The carrier at DC is the AM envelope's information; with it the SAM PLL has something to
-        // lock.  Both lose it to the fifty hertz cut the voice modes want, so the cut is theirs to
-        // choose.  It must be set before the design reads it, and it is cached with the band, so a
-        // mode whose band and rate both match another's still redesigns on the cut - f_low carries it.
-        AudioDriver_ConvolutionSetLowCut((dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM) ? 0.0f : CONVOLUTION_LOW_CUT_HZ);
+        // AM and SAM take the whole double sideband, [-W, W], and their demodulator is the reason:
+        // the envelope needs the carrier at DC, and DC on a band's edge is the worst place for it -
+        // the shifted-sinc design puts its half-gain point on the edge, so the carrier came out at
+        // half the audio gain and the demodulated depth doubled (am_probe measures it: second
+        // harmonic at -22.6 dB, the edge-carrier prediction exactly, and -154 dB once the band is
+        // two-sided).  Symmetric about DC the kernel comes out real, H(-f) = conj(H(f)), and the
+        // envelope of a real signal is exact.  The noise is the full double sideband's, which is
+        // what the Hilbert chain these modes ran before admitted too; the edges are just brickwall
+        // now.  SAM's PLL locks to the carrier this band hands it.
+        if (dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM)
+        {
+            AudioDriver_ConvolutionSetFilterBand(-(float32_t) FilterInfo[ts.filters_p->id].width,
+                                                  (float32_t) FilterInfo[ts.filters_p->id].width, false,
+                                                  conv_rate);
+        }
+        else
+        {
 
         // The band is the filter path's: its width around its centre, not 0..width.  A 500 Hz CW
         // path is centred on the sidetone pitch, and the path's IIR, which still runs after this
@@ -1318,6 +1330,7 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         AudioDriver_ConvolutionSetFilterPath((float32_t) FilterInfo[ts.filters_p->id].width,
                                              (float32_t) ts.filters_p->offset,
                                              RadioManagement_LSBActive(dmod_mode), conv_rate);
+        }
     }
 #endif
 #ifdef USE_WOLA_FILTER
