@@ -8187,7 +8187,7 @@ void UiDriver_TaskHandler_MainTasks()
 				// correct, and at any other clock the reading is wrong by exactly that ratio.
 				//
 				// L is the work of the window - what the interrupts and the thread each spent running -
-				// over every frame it stamped, and P the worst single invocation in it; see
+				// over every frame it stamped, and P the worst audio interrupt in it; see
 				// ProfilingTimedEvent.peak for why the pair matters - a filter that averages 60 % and
 				// peaks at 130 % misses one block in ten, which is a click, while 60 % flat is silent.
 				// The readout between these two spent a year measuring the span from one audio interrupt
@@ -8209,7 +8209,9 @@ void UiDriver_TaskHandler_MainTasks()
 						// The work of these frames: what the interrupts and the thread each spent running,
 						// summed over the window.  Every frame counts even when nothing of the thread ran
 						// for it, so a mode with no filter reads its interrupt share instead of nothing -
-						// that was the whole point of measuring the frame, and it survives here.
+						// that was the whole point of measuring the frame, and it survives here.  The
+						// thread's own time carries the interrupt's preemptions of it, so L charges a long
+						// convolution pass twice - a point or two, and on the cautious side.
 						const uint64_t work = (uint64_t)(isr_ptr != NULL ? isr_ptr->duration : 0)
 						                    + (uint64_t)(thr_ptr != NULL ? thr_ptr->duration : 0);
 						load = (uint32_t)((work * 100u) / ((uint64_t)frames * cycles_per_interrupt));
@@ -8217,14 +8219,13 @@ void UiDriver_TaskHandler_MainTasks()
 					if (isr_ptr != NULL && isr_ptr->count != 0)
 					{
 						isr_load = (uint32_t)((isr_ptr->duration * 100u) / ((uint64_t)isr_ptr->count * cycles_per_interrupt));
+						// P is the interrupt's own worst case, against the one deadline that is hard: the
+						// next audio interrupt.  The thread's worst pass does not belong here - a lowpass
+						// path hands it the long convolution block, one pass takes about two periods with
+						// the interrupt's own preemptions counted inside it, and reads 140% against a
+						// deadline that is not its: the block has some thirty periods to come back in,
+						// and what can starve the thread is its average, which L already reports.
 						peak_load = isr_ptr->peak;
-					}
-					// P is the longest single invocation in the window, whichever of the two it was.  It
-					// used to be the longest frame span, which is one period at a nominal codec clock and
-					// so read 100% flat - the same figure that had L pinned at 100%.
-					if (thr_ptr != NULL && thr_ptr->count != 0 && thr_ptr->peak > peak_load)
-					{
-						peak_load = thr_ptr->peak;
 					}
 					peak_load = (uint32_t)((peak_load * 100u) / cycles_per_interrupt);
 #ifdef USE_PENDSV_FOR_HIGHPRIO_TASKS
