@@ -1270,7 +1270,8 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
     // cannot drift apart: a mask designed against 48 kHz and applied to 12 kHz samples moves the
     // passband rather than failing.  Both values are current here - ads.decimated_freq is assigned
     // above in this same function, from the filter path being installed.
-#define RX_FILTER_RATE  ((float32_t) ((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs) \
+#define RX_FILTER_RATE  ((float32_t) (((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs) \
+        || dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM) \
         ? ads.decimated_freq : IQ_SAMPLE_RATE))
 
 #ifdef USE_CONVOLUTION
@@ -1296,8 +1297,18 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // that decimate are a property of the filter path, not of the mode name, and designing the
         // masks against 48 kHz while the blocks arrive at 12 kHz shifts the passband instead of
         // failing.  Both values are current here - ads.decimated_freq is assigned above in this
-        // same function, from the filter path that is being installed.
+        // same function, from the filter path that is being installed.  AM and SAM are added to the
+        // first clause because their paths carry their own coefficient tables (iq_rx_am_*), which
+        // the test above does not know, while the seam hands their blocks over decimated
+        // unconditionally - without them the masks would design at 48 kHz for blocks arriving at
+        // 24 kHz, the exact drift this rate exists to prevent.
         const float32_t conv_rate = RX_FILTER_RATE;
+
+        // The carrier at DC is the AM envelope's information; with it the SAM PLL has something to
+        // lock.  Both lose it to the fifty hertz cut the voice modes want, so the cut is theirs to
+        // choose.  It must be set before the design reads it, and it is cached with the band, so a
+        // mode whose band and rate both match another's still redesigns on the cut - f_low carries it.
+        AudioDriver_ConvolutionSetLowCut((dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM) ? 0.0f : CONVOLUTION_LOW_CUT_HZ);
 
         // The band is the filter path's: its width around its centre, not 0..width.  A 500 Hz CW
         // path is centred on the sidetone pitch, and the path's IIR, which still runs after this

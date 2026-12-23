@@ -83,8 +83,11 @@ typedef struct {
 // is here because everything downstream already treats it as USB: it picks its paths from the SSB
 // table, demodulates by the same real-part copy, and hands over the same 12 kHz blocks - it was
 // kept out of the first set only out of caution, and VARA in DIGI mode wants the same cheap
-// interrupt and the same brickwall audio band as voice.
-#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW || (mode) == DEMOD_DIGI)
+// interrupt and the same brickwall audio band as voice.  AM and SAM are here because their demod
+// (one function, DemodSAM, for both) reads exactly the complex buffer the convolution writes back,
+// and their paths decimate - what they need from this chain that the others do not is the carrier
+// at DC, which is the low cut's business, see AudioDriver_ConvolutionSetLowCut().
+#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW || (mode) == DEMOD_DIGI || (mode) == DEMOD_AM || (mode) == DEMOD_SAM)
 #else
 // Diagnostic build switch: compile the whole feature in - the sample rate, the block geometry, the
 // queue, the counters and the debug line all exactly as a shipping convolution image has them - and

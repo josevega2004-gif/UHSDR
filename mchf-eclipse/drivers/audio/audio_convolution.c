@@ -1073,6 +1073,19 @@ void AudioDriver_SetConvolutionFilter (int nc, float32_t f_low, float32_t f_high
 
 }
 
+// The band's low edge the designer clamps to, settable because one mode's garbage is another
+// mode's carrier: for SSB and CW the fifty hertz keeps the DC offset and the IQ imbalance's image
+// out of the audio, but an AM carrier sits at exactly DC after translation, and an envelope that
+// cannot see the carrier rectifies a double-sideband signal instead of demodulating it.  SAM's PLL
+// locks the better for it too.  The radio's chain setup chooses; the bench keeps the default.
+static float32_t conv_low_cut_hz = CONVOLUTION_LOW_CUT_HZ;
+
+void AudioDriver_ConvolutionSetLowCut(float32_t hz)
+{
+    conv_low_cut_hz = hz;
+}
+
+
 // Size the partitions and design the masks for one filter path of the radio.  This is the whole of
 // the setup, and it lives here rather than in AudioDriver_SetProcessingChain() so that the host
 // probe measures the arguments the radio uses: when the probe typed its own copy of this, the copy
@@ -1142,7 +1155,7 @@ void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_h
         // the band's lower edge as this module will design it, i.e. after the low cut has been applied
         const float32_t band_centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
         const float32_t band_low = band_centre - width_hz / 2.0f;
-        narrow = (band_low - CONVOLUTION_LOW_CUT_HZ) > 1.0f;
+        narrow = (band_low - conv_low_cut_hz) > 1.0f;
     }
 
     cbs.size = FFT_CONVOLUTION_SIZE / 2;
@@ -1168,9 +1181,9 @@ void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_h
     const float32_t centre = offset_hz > 0.0f ? offset_hz : width_hz / 2.0f;
     float32_t lo = centre - width_hz / 2.0f;
     const float32_t hi = centre + width_hz / 2.0f;
-    if (lo < CONVOLUTION_LOW_CUT_HZ)
+    if (lo < conv_low_cut_hz)
     {
-        lo = CONVOLUTION_LOW_CUT_HZ;
+        lo = conv_low_cut_hz;
     }
 
     // low edge first on either side of zero: handed over the other way round the designer's
