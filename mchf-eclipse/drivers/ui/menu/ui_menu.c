@@ -103,6 +103,7 @@ void float2fixedstr(char* buf, int maxchar, float32_t f, uint16_t digitsBefore, 
 #include "audio_management.h"
 #include "ui_driver.h"
 #include "cat_driver.h"
+#include "cat_kenwood.h"
 
 // CW generation
 #include "cw_gen.h"
@@ -4338,6 +4339,21 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         // uint8_t variant, not ...EnableOnOffBool - see the note at the swrm.pwr_meter_disp call: this
         // field is a ConfigEntry_UInt8 in ui_configuration.c.
         var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.enable_ptt_rts,0,options,&clr);
+        break;
+
+    case CONFIG_CAT_PROTOCOL:
+        var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.cat_protocol,
+                0,
+                CAT_PROTOCOL_NUM-1,
+                CAT_PROTOCOL_FT817,
+                1);
+        switch(ts.cat_protocol)
+        {
+        case CAT_PROTOCOL_K3:    txt_ptr = "K3";    break;
+        case CAT_PROTOCOL_TS590: txt_ptr = "TS590"; break;
+        case CAT_PROTOCOL_TS2000:txt_ptr = "TS2000";break;
+        default:                 txt_ptr = "FT817"; break;
+        }
         break;
 
     case MENU_DEBUG_OSC_SI5351_PLLRESET:

@@ -101,6 +101,7 @@ This file is the log of what the bench established, in the order the work happen
 - [The curve is the even part of the leak, so it cannot size an equaliser](#the-curve-is-the-even-part-of-the-leak-so-it-cannot-size-an-equaliser)
 - [The second band is not like the first](#the-second-band-is-not-like-the-first)
 - [The carrier sweep, `make iqwav-tone FILES=...`](#the-carrier-sweep-make-iqwav-tone-files)
+- [The Kenwood-family CAT backend, `make -C support/digi cat-check`](#the-kenwood-family-cat-backend-make--c-supportdigi-cat-check)
 
 ---
 
@@ -4687,3 +4688,55 @@ rather than as a failed tone search. The transmitter is better steady than perfe
 hand-tuned VFO a few Hz off costs nothing, which is the point of the centred phase reference - and one
 tone per offset per side is enough: the estimate is a median over about 700 frames, and the spread
 beside it is what tells you whether that capture was steady and the mirror band was empty.
+
+## The Kenwood-family CAT backend, `make -C support/digi cat-check`
+
+The FT-817 wire has no room for what a modern master wants to read: the AGC
+mode, the receiver bandwidth, the noise machinery, a TX status answer. The K3
+and the Kenwood ASCII protocols answer all of it in plain text terminated by a
+semicolon, so `drivers/cat/cat_kenwood.c` implements one parser and the
+subsets of three identities - K3 (`ID020`), TS-590 and TS-2000 (`ID021`) -
+selected per radio in the menu (USB CAT Related → CAT Rig Identity, FT817
+default) and kept in the configuration block at `EEPROM_CAT_PROTOCOL`. The
+FT-817 backend is untouched and stays the identity the RS-918/928 world runs.
+
+What the master gets, and the field each command lands in:
+
+- `FA`/`FB` - dial frequency in 11 digits of Hz, through the same translate
+  offset the FT-817 path uses, so both protocols agree on what the dial says;
+  refused silently at a wrong length, the FT-817 path's rule. Readback answers
+  what the dial holds, ±5 Hz rounding.
+- `GT` - AGC. OFF answers `GT0`, FAST `GT1`, every slower decay `GT2`; setting
+  `GT0` takes the AGC off entirely, `GT1` to FAST, `GT2` to SLOW. The firmware
+  has six decay constants and Kenwood has three positions, so a long-decay mode
+  set from the panel reads back as GT2 and comes back as SLOW through a master
+  - one step of aliasing, chosen over inventing a fourth position.
+- `AG` - AF gain, 0..255 scaled both ways to the speaker gain's 0..30.
+- `FW` - receiver bandwidth in Hz. The walk searches the mode's own filter
+  paths (the SSBCW list runs 300 Hz to 1.8k and is offered to SSB as well as
+  CW) for the narrowest one at or above the asked width, then the widest below
+  it, and stores the pick in the mode's filter memory, so the panel's "last
+  used" agrees with what CAT just chose. Reading answers the active path's
+  width from the filter table. A mode change (`MD`) always rebuilds the chain
+  from the mode's own memory, which is why `MD3` (CW) narrows the receiver
+  without an FW at all.
+- `NB`, `NR` - the noise blanker and the DSP noise reduction, on/off against
+  the same `ts.dsp.active` bits and `ts.dsp.nb_setting` the panel drives.
+- `SM` - the S-meter, 0..30 (0..8 on the TS-2000 identity, whose scale is
+  shorter), clamped, never wrapped.
+- `TX`/`RX` - TX request and TX status. The K3 identity answers `TX0;`/`TX1;`
+  and keys nothing by itself; the TS-2000 identity keys on a bare `TX;`,
+  which is what its manual says it does.
+- `MD` - mode, K3 numbering (1 LSB, 2 USB, 3 CW, 7 CW-R via `ts.cw_lsb`,
+  6 the digital-mode receiver).
+- `ID` - the identity's own code; `PS` answers its power state and refuses to
+  switch itself off; `FR`/`FT` say the VFO split this radio does not have.
+
+The bench (`support/digi/cat_check.c`, graded by `make -C support/digi
+cat-check` and run in CI) feeds the parser one byte at a time the way the USB
+CDC does, so the framing is graded where no ring buffer can hide it: a command
+split across three reads arrives whole, lowercase is understood, garbage
+between terminators says nothing, and an overlong line discards itself. The
+radio's side is stood in by stubs thin enough to see through; the filter walk
+links the radio's real tables (`cat_filter.gen.c`, cut out of audio_filter.c
+before the Hilbert section that needs a running radio) rather than a copy.

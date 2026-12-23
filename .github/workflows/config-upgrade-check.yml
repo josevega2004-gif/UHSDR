@@ -301,6 +301,19 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi wola-check
 
+      # The Kenwood-family CAT backend (cat_kenwood.c) answers commands the FT-817 wire has no room
+      # for - AGC off/slow, AF gain, NB/NR, the receiver bandwidth (FW) with per-mode filter memories,
+      # and a TX readback - and a master over rigctld grades the answers, not the intentions.  The
+      # bench feeds the parser one byte at a time the way the USB CDC does, walks the radio's real
+      # filter tables (cut out of audio_filter.c before the Hilbert section, which needs a running
+      # radio), and checks what the fields were left holding: framing that survives a command split
+      # across reads, the translate offset surviving an FA round trip, the GT/AG maps onto the AGC
+      # and the speaker gain, and the identities answering ID with their own codes. It needs no
+      # radio, no USB stack and no ARM toolchain.
+      - name: Grade the Kenwood CAT backend through its seam
+        working-directory: mchf-eclipse
+        run: make -C support/digi cat-check
+
       # The filters' and the modes' records cite the benches that measured them, by path. A citation
       # to a file this tree does not carry is a measurement nobody can repeat (the WOLA figures once
       # shipped citing a probe that lived on another branch), and it compiles fine either way, so

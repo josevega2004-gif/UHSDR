@@ -34,6 +34,15 @@ typedef struct { uint8_t numStages; const float32_t* pkCoeffs; const float32_t* 
                  float32_t* pState; }
         arm_iir_lattice_instance_f32;
 
+// The CAT bench compiles audio_filter.c for its filter tables; its init helpers only fill the
+// instance shapes above, so the no-op bodies are exactly what a host run of them would do.
+static inline void arm_fir_init_f32(arm_fir_instance_f32* S, uint16_t numTaps, const float32_t* pCoeffs,
+        float32_t* pState, uint32_t blockSize)
+{ S->numTaps = numTaps; S->pCoeffs = pCoeffs; S->pState = pState; (void) blockSize; }
+static inline void arm_fir_decimate_init_f32(arm_fir_decimate_instance_f32* S, uint16_t numTaps,
+        uint32_t decim, const float32_t* pCoeffs, float32_t* pState, uint32_t blockSize)
+{ S->numTaps = numTaps; S->pCoeffs = pCoeffs; S->pState = pState; (void) decim; (void) blockSize; }
+
 // misc/uhsdr_math.c (the AGC's log10 approximation) takes its extremes with these two. They are
 // the real definitions, not stand-ins: max and min of a float array are the same code anywhere,
 // and the four argument form with the index output is the one this firmware's CMSIS version has.

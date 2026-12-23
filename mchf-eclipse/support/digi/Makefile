@@ -252,6 +252,36 @@ oracle-check:
 	@node capture/decode_oracle.js --self-test
 	@python3 capture/websdr_capture.py --self-test
 
+# The Kenwood-family CAT backend (drivers/audio/../cat/cat_kenwood.c): framing, the FA translate
+# round trip, the GT/AG maps onto the AGC and the speaker gain, NB/NR, TX/RX, and the identities'
+# ID answers - the wishlist a modem wrote, graded against the fields the module writes.  `cat-check`
+# is the graded form; it needs no radio, no USB stack and no ARM toolchain.
+CAT_INC     = -I$(SHIM) -I$(LIBDIR) -I$(LIBDIR)/filters -I../../drivers/cat -I../../hardware -I../../misc -I../../drivers/ui
+CATDIR      = ../../drivers/cat
+
+# The FW walk reads the radio's own filter tables, so the bench links the same cut-out of
+# audio_filter.c the WOLA bench uses (filter_paths.gen.c stops at the end of FilterPathInfo; this one
+# runs on to the Hilbert section, taking the path-memory and applicability helpers with it) plus the
+# coefficient tables in filters/, all plain data.  The helpers before the cut touch nothing but ts.
+cat_filter.gen.c: $(LIBDIR)/audio_filter.c
+	sed '/SSB Hilbert TX Filter/q' $< > $@
+
+cat_filter.o: cat_filter.gen.c $(LIBDIR)/audio_filter.h $(LIBDIR)/filters/filters.h
+	$(CC) $(CFLAGS) $(DEFINES) $(CAT_INC) -c -o $@ cat_filter.gen.c
+
+cat-check: cat_check.o $(CATDIR)/cat_kenwood.o cat_filter.o $(FILTER_TABLE_OBJS)
+	$(CC) $(LINKFLAGS) -o cat_check cat_check.o $(CATDIR)/cat_kenwood.o cat_filter.o $(FILTER_TABLE_OBJS) -lm
+	@./cat_check
+
+cat_check.o: cat_check.c $(CATDIR)/cat_kenwood.c $(CATDIR)/cat_kenwood.h \
+        $(SHIM)/uhsdr_board.h $(SHIM)/arm_math.h ../../hardware/uhsdr_demod_modes.h
+	$(CC) $(CFLAGS) $(DEFINES) $(CAT_INC) -c -o $@ cat_check.c
+
+$(CATDIR)/cat_kenwood.o: $(CATDIR)/cat_kenwood.c $(CATDIR)/cat_kenwood.h \
+        $(CATDIR)/cat_driver.h $(LIBDIR)/audio_driver.h $(LIBDIR)/audio_agc.h $(LIBDIR)/audio_filter.h \
+        ../../drivers/ui/ui_configuration.h $(SHIM)/uhsdr_board.h $(SHIM)/arm_math.h
+	$(CC) $(CFLAGS) $(DEFINES) $(CAT_INC) -c -o $@ $(CATDIR)/cat_kenwood.c
+
 # What the WOLA RX filter (drivers/audio/audio_wola.c) does, through its own seam: the delay, the
 # sideband separation against the Hilbert pair the radio runs today, the passband, the band edges,
 # the arithmetic per sample and every CW/SSB path in the radio's table.  `wola-check` grades the
