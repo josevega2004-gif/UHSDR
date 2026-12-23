@@ -79,8 +79,12 @@ typedef struct {
 // would notice while tuning.  support/digi/convolution_probe.c checks the table itself.
 #ifdef USE_CONVOLUTION
 #ifndef CONVOLUTION_OFF_FOR_TEST
-// The three modes the partitioned convolution filter takes over. See the note above on the rates.
-#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW)
+// The modes the partitioned convolution filter takes over. See the note above on the rates.  DIGI
+// is here because everything downstream already treats it as USB: it picks its paths from the SSB
+// table, demodulates by the same real-part copy, and hands over the same 12 kHz blocks - it was
+// kept out of the first set only out of caution, and VARA in DIGI mode wants the same cheap
+// interrupt and the same brickwall audio band as voice.
+#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW || (mode) == DEMOD_DIGI)
 #else
 // Diagnostic build switch: compile the whole feature in - the sample rate, the block geometry, the
 // queue, the counters and the debug line all exactly as a shipping convolution image has them - and
