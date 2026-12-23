@@ -121,11 +121,10 @@ static void MchfHw_Codec_HandleBlock(uint16_t which)
 #else
     profileTimedEventStop(ProfileAudioInterrupt);
 
-    // The same clock read, taken again.  The frame that just ended is closed here, and the next one
-    // stamped: the load readout wants the whole frame between two of these interrupts, not the
-    // interrupt itself, and it wants it counted whether or not anything of the thread ran for it.  A
-    // mode with no filter pends no thread and used therefore to report no frame and so no load at
-    // all.  See profileFrameStart() and profileFrameStop() in profiling.h.
+    // The same clock read, taken again.  The frame that just ended is closed here, and the next
+    // one stamped: the readout counts its frames here, so that a mode whose thread never ran still
+    // reports a frame - and with it the interrupt's own share of the load - instead of reporting no
+    // frame and so no load at all.  See profileFrameStart() and profileFrameStop() in profiling.h.
     {
         const ProfilingTimedEvent* const isr = profileTimedEventGet(ProfileAudioInterrupt);
         profileFrameStop(isr->stop);
