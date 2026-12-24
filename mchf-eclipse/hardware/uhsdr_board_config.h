@@ -150,7 +150,11 @@
 // 256 would halve the delay to 21.3 ms, at 77.9 dB of sideband separation at the worst point - above
 // the 65 dB floor, but 11.9 dB short of what 512 delivers there, with a -6 dB edge 1.9 bins out
 // instead of 1.5.  See audio_wola.h for the three numbers the design is built on.
+// OPT_DISABLE_WOLA, on the build command line, compiles the filter out entirely; it is the A/B
+// lever for the L%/P% load readout, which the host arithmetic has never confirmed on hardware.
+#ifndef OPT_DISABLE_WOLA
 #define USE_WOLA_FILTER
+#endif
 
 // The transform WOLA uses, in complex points.  This is the one dial between cost and edge resolution:
 // the arithmetic per sample is proportional to log2(size), while the bin width is rate/size.  Note that
