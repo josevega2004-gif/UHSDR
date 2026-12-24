@@ -28,6 +28,10 @@
 
 // real multiplies and adds executed by arm_cfft_f32 calls, so the probe can bill them
 unsigned long conv_probe_fft_ops = 0;
+// The same figure for the single most recent transform.  The convolution probe bills a whole run by
+// differencing conv_probe_fft_ops, which it does not need to change; the WOLA probe has to attribute
+// a share of the total to each size it compares, so it reads this one after each call.
+unsigned long conv_probe_fft_last_ops = 0;
 
 #define TWO_PI (-6.283185307179586476925286766559)
 
@@ -138,10 +142,12 @@ void arm_cfft_f32(const arm_cfft_instance_f32* S, float32_t* p1, uint8_t ifftFla
                   uint8_t bitReverseFlag)
 {
     int n = S->fftLen;
+    const unsigned long before = conv_probe_fft_ops;
 
     if (bitReverseFlag)
     {
         transform(p1, n, ifftFlag != 0);
+        conv_probe_fft_last_ops = conv_probe_fft_ops - before;
         return;
     }
 
@@ -149,4 +155,5 @@ void arm_cfft_f32(const arm_cfft_instance_f32* S, float32_t* p1, uint8_t ifftFla
     // naturalises a raw product before the inverse.
     transform(p1, n, ifftFlag != 0);
     natural_to_raw(p1, n);
+    conv_probe_fft_last_ops = conv_probe_fft_ops - before;
 }

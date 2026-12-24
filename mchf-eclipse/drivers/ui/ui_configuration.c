@@ -26,6 +26,7 @@
 #include "ui_spectrum.h"
 #include "radio_management.h"
 #include "audio_management.h"
+#include "cat_kenwood.h"
 #include "ui.h" // bandInfo
 
 #include "uhsdr_hw_i2c.h"
@@ -297,6 +298,9 @@ const ConfigEntryDescriptor ConfigEntryInfo[] =
     { ConfigEntry_UInt8, EEPROM_CW_SIDETONE_GAIN,&ts.cw_sidetone_gain,DEFAULT_SIDETONE_GAIN,0, SIDETONE_MAX_GAIN},
     { ConfigEntry_Int32_16 | Calib_Val, EEPROM_FREQ_CAL,&ts.freq_cal,0,MIN_FREQ_CAL,MAX_FREQ_CAL}, // MINOR INT DEFAULT PROBLEM
     { ConfigEntry_UInt8, EEPROM_AGC_WDSP_MODE,&agc_wdsp_conf.mode, AGC_WDSP_MODE_DEFAULT,0,5},
+    { ConfigEntry_UInt8, EEPROM_CAT_PROTOCOL,&ts.cat_protocol,CAT_PROTOCOL_FT817,0,CAT_PROTOCOL_NUM-1},
+    { ConfigEntry_UInt16, EEPROM_CONV_CUT_LOW,&ts.conv_cut_low_hz,0,0,2000},
+    { ConfigEntry_UInt16, EEPROM_CONV_CUT_HIGH,&ts.conv_cut_high_hz,0,0,3000},
     { ConfigEntry_UInt8, EEPROM_AGC_WDSP_HANG,&agc_wdsp_conf.hang_enable, AGC_WDSP_HANG_ENABLE_DEFAULT,0,1},
     { ConfigEntry_Int32_16, EEPROM_AGC_WDSP_THRESH,&agc_wdsp_conf.thresh, AGC_WDSP_THRESH_DEFAULT,-20,120}, // INT DEFAULT PROBLEM,see above
     { ConfigEntry_UInt8, EEPROM_AGC_WDSP_SLOPE,&agc_wdsp_conf.slope, AGC_WDSP_SLOPE_DEFAULT,0,200},

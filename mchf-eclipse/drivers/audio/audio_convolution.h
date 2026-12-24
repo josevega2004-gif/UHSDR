@@ -171,6 +171,8 @@ void conv_meas_reset(void);
 void AudioDriver_CalcConvolutionFilterCoeffs (int N, float32_t f_low, float32_t f_high, float32_t samplerate, int wintype, int rtype, float32_t scale);
 void AudioDriver_SetConvolutionFilter (int nc, float32_t f_low, float32_t f_high, float32_t samplerate, int wintype, float32_t gain);
 void AudioDriver_ConvolutionSetFilterPath(float32_t width_hz, float32_t offset_hz, bool lsb, float32_t samplerate);
+void AudioDriver_ConvolutionSetFilterBand(float32_t f_low, float32_t f_high, bool narrow, float32_t samplerate);
+void AudioDriver_ConvolutionSetLowCut(float32_t hz);
 void convolution_handle(void);
 
 // The audio interrupt and the PendSV worker exchange whole blocks through these.  A slice is handed

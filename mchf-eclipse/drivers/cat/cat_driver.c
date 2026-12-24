@@ -15,6 +15,7 @@
 // Common
 #include "uhsdr_board.h"
 #include "cat_driver.h"
+#include "cat_kenwood.h"
 #include "usb_device.h"
 #include "usbd_cdc_if.h"
 
@@ -41,7 +42,7 @@ typedef struct CatDriver
 CatDriver                  cat_driver;
 
 
-static void CatDriver_CatEnableTX(bool enable)
+void CatDriver_CatEnableTX(bool enable)
 {
     if (enable)
     {
@@ -180,7 +181,7 @@ static void cat_driver_sync_data( void)
     }
 }
 
-static uint8_t CatDriver_InterfaceBufferGetData(uint8_t* Buf,uint32_t Len)
+uint8_t CatDriver_InterfaceBufferGetData(uint8_t* Buf,uint32_t Len)
 {
     uint8_t res = 0;
     if (CatDriver_InterfaceBufferHasData() >= Len)
@@ -195,7 +196,7 @@ static uint8_t CatDriver_InterfaceBufferGetData(uint8_t* Buf,uint32_t Len)
 }
 
 
-static uint8_t CatDriver_InterfaceBufferPutData(uint8_t* Buf,uint32_t Len)
+uint8_t CatDriver_InterfaceBufferPutData(uint8_t* Buf,uint32_t Len)
 {
     uint8_t res = 0;
     if (CatDriver_GetInterfaceState() == CAT_CONNECTED && Len > 0)
@@ -1016,7 +1017,8 @@ bool CatDriver_CloneInStart()
 // the write path need this, and a copy of it that learns a condition on one side only would make the
 // radio answer a frequency query with something other than the frequency it just accepted.
 // Signed, because the translate modes are: -6 kHz and -12 kHz (the default) are negative offsets.
-static int32_t CatDriver_TranslateOffset(void)
+// Shared with the Kenwood backend, which answers FA with the same dial the FT-817 backend does.
+int32_t CatDriver_TranslateOffset(void)
 {
     if(ts.xlat != 0)
     {
@@ -1025,6 +1027,37 @@ static int32_t CatDriver_TranslateOffset(void)
     // If we are in DIGITAL IQ Output mode, use real tune frequency frequency instead
     // translated RX frequency
     return (ts.tx_audio_source == TX_AUDIO_DIGIQ)? AudioDriver_GetTranslateFreq(): 0;
+}
+
+/**
+ * @brief tune to a frequency in Hz, named the way the master means it
+ *
+ * The one tune path both backends share: the FT-817 arrives here through its BCD decode, the
+ * Kenwood backend through its 11 ASCII digits.  Below-zero callers are refused rather than wrapped
+ * (the FT-817 wrap to 4.3 GHz was a real bug once), and the sandbox band note is kept for the
+ * config-save path exactly as the FT-817 case did before this was a function.
+ */
+void CatDriver_SetFrequencyHz(int64_t f)
+{
+    const int64_t tune = f - CatDriver_TranslateOffset();
+    if (tune < 0)
+    {
+        return;
+    }
+    df.tune_new = (ulong) tune;
+    if (ts.flags1 & FLAGS1_CAT_IN_SANDBOX)
+    {
+        ts.cat_band_index = ts.band->band_mode;
+    }
+}
+
+/**
+ * @brief the frequency a CAT master would name for where the radio is, in Hz
+ */
+int64_t CatDriver_GetFrequencyHz(void)
+{
+    int64_t translated = (int64_t) df.tune_new + CatDriver_TranslateOffset();
+    return (translated < 0) ? 0 : translated;
 }
 
 
@@ -1085,33 +1118,18 @@ static void CatDriver_HandleCommands()
             // the offset is subtracted because the command names the translated frequency and the
             // dial holds the RF one; below a positive offset that subtraction used to wrap the
             // unsigned arithmetic to about 4.3 GHz, and the radio went to the generic band with an
-            // ACK.  Done in 64 bits because the offset has a sign: compared as unsigned, a negative
-            // one is about 4.3 GHz itself and every frequency there is reads as below it.
-            const int64_t tune = (int64_t) f - fdelta;
-            if (tune < 0)
-            {
-                break;
-            }
-            df.tune_new = (ulong) tune;
+            // ACK.  The 64-bit signed tune path is shared with the Kenwood backend, which needs it
+            // for the same reason.
+            CatDriver_SetFrequencyHz((int64_t) f);
 
             resp[0] = 0;
             bc = 1;
-            if(ts.flags1 & FLAGS1_CAT_IN_SANDBOX)           // if running in sandbox store active band
-            {
-                ts.cat_band_index = ts.band->band_mode;
-            }
         }
         break;
 
         case FT817_GET_FREQ:
         {
-            int64_t translated = (int64_t) df.tune_new + CatDriver_TranslateOffset();
-            if (translated < 0)
-            {
-                translated = 0;
-            }
-
-            ulong f = (ulong) ((translated + 5) / 10);
+            ulong f = (ulong) ((CatDriver_GetFrequencyHz() + 5) / 10);
             ulong fbcd = 0;
             int fidx;
             for (fidx = 0; fidx < 8; fidx++)
@@ -1361,34 +1379,40 @@ static void CatDriver_HandleCommands()
 
 void CatDriver_HandleProtocol()
 {
-
-    if (CatDriver_GetInterfaceState() == CAT_DISCONNECTED)
+    // The Kenwood-family identities speak ASCII terminated by ';' over the same ring buffer the
+    // FT-817 block parser consumes; the two framings cannot share a parser, so the selected identity
+    // picks the state machine.  The clone states below are FT-817 protocol and stay theirs.
+    if (CatKenwood_IsActive())
     {
-        if (ft817.state != CAT_INIT)
-        {
-            cat_buffer_reset();
-            ft817.state = CAT_INIT;
-        }
+        CatKenwood_HandleCommands();
     }
     else
     {
+        if (CatDriver_GetInterfaceState() == CAT_DISCONNECTED)
+        {
+            if (ft817.state != CAT_INIT)
+            {
+                cat_buffer_reset();
+                ft817.state = CAT_INIT;
+            }
+        }
         switch(ft817.state)
         {
-        case CAT_CLONEOUT:
-            CatDriver_HandleCloneOut();
-            break;
-        case CAT_CLONEIN:
-            CatDriver_HandleCloneIn();
-            break;
-        case CAT_INIT:
-            ft817.cloneout_state = CLONEOUT_INIT;
-            ft817.clonein_state = CLONEIN_INIT;
-            ft817.state = CAT_CAT;
-            /* fall through */  // this is for the compiler, the following comment is for Eclipse
-            /* no break */
-        case CAT_CAT:
-            CatDriver_HandleCommands();
-            break;
+            case CAT_CLONEOUT:
+                CatDriver_HandleCloneOut();
+                break;
+            case CAT_CLONEIN:
+                CatDriver_HandleCloneIn();
+                break;
+            case CAT_INIT:
+                ft817.cloneout_state = CLONEOUT_INIT;
+                ft817.clonein_state = CLONEIN_INIT;
+                ft817.state = CAT_CAT;
+                /* fall through */  // this is for the compiler, the following comment is for Eclipse
+                /* no break */
+            case CAT_CAT:
+                CatDriver_HandleCommands();
+                break;
         }
     }
 

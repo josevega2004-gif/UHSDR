@@ -13,3 +13,8 @@ convolution_probe
 filter_paths.gen.c
 # the geometry the convolution harness was last built with, so a measurement cannot be taken from an object compiled with different -D flags
 .convolution_defs
+# the WOLA probe, and the transform size it was last built with, for the same reason
+wola_probe
+.wola_defs
+am_probe
+am-probe

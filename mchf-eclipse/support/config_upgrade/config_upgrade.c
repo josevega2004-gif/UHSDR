@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-#define FIRST_UNUSED 422u
+#define FIRST_UNUSED 425u
 #define PREVIOUS_FIRST_UNUSED 383u
 #define SAVE_RECORDS_ENTRY_COUNT 1
 
@@ -138,8 +138,11 @@ static const old_layout_t old_layout[] =
     { 374, 431, 431, OLD_ONE, "EEPROM_BAND_REGION" },
     { 303, 360, 360, OLD_ONE, "EEPROM_BASS_GAIN" },
     { 287, 309, 309, OLD_ONE, "EEPROM_BEEP_LOUDNESS" },
+    { 422, 0, 0, OLD_NONE, "EEPROM_CAT_PROTOCOL" },
     { 293, 315, 315, OLD_ONE, "EEPROM_CAT_XLAT" },
     { 376, 0, 0, OLD_NONE, "EEPROM_CONFIG_LAYOUT_VERSION (written outside the table)" },
+    { 424, 0, 0, OLD_NONE, "EEPROM_CONV_CUT_HIGH" },
+    { 423, 0, 0, OLD_NONE, "EEPROM_CONV_CUT_LOW" },
     { 354, 411, 411, OLD_ONE, "EEPROM_CW_DECODER_BLOCKSIZE" },
     { 347, 404, 404, OLD_ONE, "EEPROM_CW_DECODER_ENABLE" },
     { 373, 430, 430, OLD_ONE, "EEPROM_CW_DECODER_FLAGS" },
@@ -968,6 +971,9 @@ static const map_row_t map_rows_rt[] = {
     { 419, "EEPROM_RX_IQ_15M_PHASE_BALANCE" },
     { 420, "EEPROM_RX_IQ_10M_UP_GAIN_BALANCE" },
     { 421, "EEPROM_RX_IQ_10M_UP_PHASE_BALANCE" },
+    { 422, "EEPROM_CAT_PROTOCOL" },
+    { 423, "EEPROM_CONV_CUT_LOW" },
+    { 424, "EEPROM_CONV_CUT_HIGH" },
 };
 static const unsigned map_row_count = sizeof(map_rows_rt)/sizeof(map_rows_rt[0]);
 
@@ -1237,6 +1243,9 @@ static const rrow_t rrows[] =
     { "EEPROM_CW_SIDETONE_GAIN", 15u, R_UINT8, 1u, 5, 0, 15, 16 },
     { "EEPROM_FREQ_CAL", 75u, R_INT32_16, 1u, 0, -1499, 1499, 1500 },
     { "EEPROM_AGC_WDSP_MODE", 318u, R_UINT8, 1u, 2, 0, 5, 6 },
+    { "EEPROM_CAT_PROTOCOL", 422u, R_UINT8, 1u, 0, 0, 3, 4 },
+    { "EEPROM_CONV_CUT_LOW", 423u, R_UINT16, 1u, 0, 0, 2000, 2001 },
+    { "EEPROM_CONV_CUT_HIGH", 424u, R_UINT16, 1u, 0, 0, 3000, 3001 },
     { "EEPROM_AGC_WDSP_HANG", 321u, R_UINT8, 1u, 0, 0, 1, 2 },
     { "EEPROM_AGC_WDSP_THRESH", 319u, R_INT32_16, 1u, 20, -20, 120, 121 },
     { "EEPROM_AGC_WDSP_SLOPE", 320u, R_UINT8, 1u, 70, 0, 200, 201 },
@@ -1416,7 +1425,7 @@ static const rrow_t rrows[] =
     { "EEPROM_TScal3_High", 341u, R_INT32, 2u, -1, -2147483648, 2147483647, R_NO_OUTSIDE },
     { "EEPROM_TScal4_High", 343u, R_INT32, 2u, 74886, -2147483648, 2147483647, R_NO_OUTSIDE },
     { "EEPROM_TScal5_High", 345u, R_INT32, 2u, -1630326, -2147483648, 2147483647, R_NO_OUTSIDE },
-    { "EEPROM_NUMBER_OF_ENTRIES", 350u, R_UINT16, 1u, 422, 422, 422, 423 },
+    { "EEPROM_NUMBER_OF_ENTRIES", 350u, R_UINT16, 1u, 425, 425, 425, 426 },
     { "EEPROM_DSP_MODE_MASK", 351u, R_UINT16, 1u, 63, 1, 63, 64 },
     { "EEPROM_ENABLE_PTT_RTS", 352u, R_UINT8, 1u, 0, 0, 1, 2 },
     { "EEPROM_CW_DECODER_THRESH", 353u, R_UINT32_16, 1u, 32000, 1000, 50000, 50001 },

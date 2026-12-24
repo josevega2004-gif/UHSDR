@@ -137,15 +137,37 @@
 // and less than it sounds: the 300 Hz path is 0 dB at its centre, +1.9 dB at +250 Hz and -72 dB at
 // +500 Hz.  A tone that falls between two bins is a different matter: it is spread across the mask edge
 // by the transform itself and reads poorly, which is a property of any FFT of this length.  The seam
-// answers 288 samples behind its input, i.e. 24 ms at 12 kHz, against 8.25 ms for the Hilbert pair and
-// 11-15 for the convolution; that is the delay of a whole SSB filter as the operator hears it.
-// See audio_wola.h for the three numbers the design is built on.
+// answers one whole frame (512 samples, 42.7 ms at 12 kHz) behind its input - NOT one hop: block k is
+// built from frame k, whose second half is block k+1, so it cannot be finished until block k+1 exists.
+// Against 8.25 ms for the Hilbert pair and 11-15 for the convolution this is the delay the operator
+// hears, and it is the one number in this filter that got worse rather than better.
+//
+// The delay is the window's support, not bookkeeping: sample n = m*H + r needs frame m inverted, and
+// frame m (blocks m, m+1) cannot be cut before block m+1 fills, so nothing leaves before (m+2)*H.
+// Measured at 256/512/1024 the seam answers exactly WOLA_FFT_SIZE less one slice late at every size -
+// the delay tracks the window, and an attempt to serve a block a hop earlier reconstructed at 1.6 dB
+// because the block it served was missing half its samples.  The only lever is the FFT size itself:
+// 256 would halve the delay to 21.3 ms, at 77.9 dB of sideband separation at the worst point - above
+// the 65 dB floor, but 11.9 dB short of what 512 delivers there, with a -6 dB edge 1.9 bins out
+// instead of 1.5.  See audio_wola.h for the three numbers the design is built on.
+// OPT_DISABLE_WOLA, on the build command line, compiles the filter out entirely; it is the A/B
+// lever for the L%/P% load readout, which the host arithmetic has never confirmed on hardware.
+#ifndef OPT_DISABLE_WOLA
 #define USE_WOLA_FILTER
+#endif
 
 // The transform WOLA uses, in complex points.  This is the one dial between cost and edge resolution:
-// the arithmetic per sample is proportional to log2(size), while the bin width is rate/size, so halving
-// it roughly halves the work and doubles the granularity.  At 12 kHz, 512 gives 23.4 Hz bins and 256
-// gives 46.9.
+// the arithmetic per sample is proportional to log2(size), while the bin width is rate/size.  Note that
+// this does NOT halve the work: log2(512)/log2(256) is 9/8, so halving the size saves about an eighth
+// of the arithmetic and doubles the granularity.  At 12 kHz, 512 gives 23.4 Hz bins and 256 gives 46.9.
+// Measured by support/digi/wola_probe (make -C support/digi wola-check): 323.09 arithmetic operations
+// per audio sample at 512, 290.34 at 256, against 796 for the Hilbert pair - so 10 % less arithmetic,
+// against less sideband rejection on a 2.7 kHz band: the worst point falls from 89.8 dB (512) to 77.9
+// (256), and at 400 Hz the gap is 47 dB, because 512 is there at the float32 arithmetic floor and 256
+// is not - plus a -6 dB edge 1.9 bins out instead of 1.5.  Both sizes were re-measured after the
+// harness's correlation window was fixed; the 66.8/59.8 pair this comment used to carry was the
+// window's, not the filters'.  That is a poor trade and the reason the size
+// stays at 512; it is worth revisiting only on a processor that cannot afford the 33 operations.
 //
 // Measured across every filter path, a bin-centred tone in the passband: 512 and 256 are
 // indistinguishable for SSB1.4k..10k (-133 to -152 dB either way), because those bands are 30 to 215

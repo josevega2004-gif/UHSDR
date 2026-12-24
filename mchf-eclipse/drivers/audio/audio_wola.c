@@ -29,10 +29,34 @@
  * chosen by the sign of the band AudioDriver_WolaSetFilterPath() is given.
  *
  * A block's audio needs the transform above it and the one below it, so the block is handed back one
- * window after it arrived - 21 ms at 12 kHz with 512 points, against 11 to 15 for the convolution
- * filter and 8.25 for the Hilbert pair.  The audio interrupt takes both transforms of each pair and
- * the PendSV thread the inverses, which is the split the convolution filter introduced: an interrupt
- * that runs every 667 us has no room for a 512-point inverse.
+ * whole frame after it arrived, not one hop: block k is made from frame k, whose second half is block
+ * k+1, so block k cannot be finished until block k+1 has been filled.  That is 42.7 ms at 12 kHz with
+ * 512 points, against 11 to 15 for the convolution filter and 8.25 for the Hilbert pair; support/digi's
+ * wola_probe measures it through the seam, and this comment used to say 21 ms.
+ *
+ * The 42.7 ms is the window's support, not bookkeeping, and it cannot be taken back.  Sample n = m*H + r
+ * is covered by two transforms: frame m-1 under the falling half of the Blackman, and frame m under the
+ * rising half.  Frame m is blocks m and m+1, so it cannot be cut before block m+1 has been filled -
+ * sample (m+2)*H at the earliest - and until frame m has been inverted the sample's audio is not
+ * finished.  Every sample of block m therefore leaves no earlier than (m+2)*H, which is a whole frame
+ * after the block started: the delay is WOLA_FFT_SIZE samples and no seam change moves it.  Measured
+ * through the probe at three sizes the delay is exactly the FFT size less one slice (the harness reads
+ * Output after Input within a slice): 1016 at 1024, 504 at 512, 248 at 256.  The delay tracks the
+ * window, and that is the proof.
+ *
+ * An attempt to hand blocks back a hop earlier is recorded because it looks right and is not: queue
+ * block k the instant frame k is cut and let the worker finish it later, and the reconstruction comes
+ * out at 1.6 dB where this seam reaches 137.  The probe was right to refuse it - a block served at
+ * (m+1)*H is missing the rising-half contribution that frame m has not computed yet, so what comes out
+ * is half a block, not a hop saved.  The comment this replaced claimed 21.3 ms was "for the taking";
+ * that was wrong, and the measurement above is what showed it.  The only lever on this number is
+ * WOLA_FFT_SIZE itself: 256 halves the delay to 21.3 ms, at 77.9 dB of sideband separation at the
+ * worst point - above the 65 dB floor, but 11.9 dB short of what 512 delivers there, with a -6 dB
+ * edge 1.9 bins out instead of 1.5.  That is why the size stays at 512.
+ *
+ * The audio interrupt takes both transforms of each pair and the PendSV thread the inverses, which is
+ * the split the convolution filter introduced: an interrupt that runs every 667 us has no room for a
+ * 512-point inverse.
  */
 
 // Common
@@ -43,7 +67,7 @@
 
 #ifdef USE_WOLA_FILTER
 
-WolaBuffers wob;
+WolaBuffers __MCHF_SPECIALMEM wob;
 
 volatile uint32_t wola_stat_slices_in;
 volatile uint32_t wola_stat_slices_out;
@@ -83,13 +107,21 @@ static inline void wola_meas_max(volatile uint32_t* target, uint32_t cycles)
  * inverts it one block later, while the interrupt is copying the next block, and writes the result
  * where the two blocks it covers can find it.  Nothing here can run over: the thread has a whole
  * block of time for its inverse, and the interrupt only checks that the previous product is gone.
+ *
+ * All five of these live in the 64 kB core-coupled memory on the mchf UI boards (__MCHF_SPECIALMEM,
+ * section .ccm): the interrupt writes wola_raw sample by sample, cuts the frame through wola_product
+ * and its nine forward stages, and the worker runs the inverse through the same buffer while the DMA
+ * moves audio - CCM is the one memory the Cortex-M4 reaches without arbitrating for the AHB bus, and
+ * this is the busiest DSP state in the radio once WOLA is the filter. The space was found by moving
+ * sd's waterfall pixel buffers - UI-only data the ISR never touches - out of the struct into ordinary
+ * SRAM in ui_spectrum.c; see the comment there. On boards without CCM the attribute is empty and all
+ * of this stays in normal SRAM, which has room.
  */
-static float32_t wola_raw[3][2 * WOLA_HOP];     // the last three blocks, interleaved re/im
-static float32_t wola_product[2 * WOLA_FFT_SIZE];
-static float32_t wola_tail[2 * WOLA_HOP];       // the second half of the last inverse, waiting
-static float32_t wola_out[2 * WOLA_HOP];        // the block this interrupt has finished
+static float32_t __MCHF_SPECIALMEM wola_raw[3][2 * WOLA_HOP];     // the last three blocks, interleaved re/im
+static float32_t __MCHF_SPECIALMEM wola_product[2 * WOLA_FFT_SIZE];
+static float32_t __MCHF_SPECIALMEM wola_tail[2 * WOLA_HOP];       // the second half of the last inverse, waiting
+static float32_t __MCHF_SPECIALMEM wola_out[2 * WOLA_HOP];        // the block this interrupt has finished
 static uint32_t  wola_blocks_filled;            // whole blocks assembled from the interrupt
-static uint32_t  wola_frames_made;              // frames handed to the worker (a refused block waits)
 static uint32_t  wola_out_count;                // blocks finished by the thread
 static uint32_t  wola_out_played;               // and handed back to the interrupt
 static uint32_t  wola_filled;                   // samples of the block being assembled
@@ -109,7 +141,6 @@ void AudioDriver_WolaReset(void)
     unsigned int primask;
     profilePrimaskSave(&primask);
     wola_blocks_filled = 0;
-    wola_frames_made = 0;
     wola_out_count = 0;
     wola_out_played = 0;
     wola_filled = 0;
@@ -119,6 +150,16 @@ void AudioDriver_WolaReset(void)
     arm_fill_f32(0.0f, wola_raw[0], 6 * WOLA_HOP);
     arm_fill_f32(0.0f, wola_tail, 2 * WOLA_HOP);
     arm_fill_f32(0.0f, wola_out, 2 * WOLA_HOP);
+#ifdef WOLA_MEASURE
+    // The peaks belong to one filter path, and a measurement build is read by a person who selects a
+    // path and then reads the counters.  Without this the peak of a 10 kHz path chosen a minute ago is
+    // still standing and is read back as the figure for the 2.7k one, with nothing to show it moved.
+    wola_meas_isrin_cyc_max   = 0;
+    wola_meas_isrout_cyc_max  = 0;
+    wola_meas_worker_cyc_max  = 0;
+    wola_meas_worker_cyc_last = 0;
+    wola_meas_design_cyc_max  = 0;
+#endif
     profilePrimaskRestore(primask);
 }
 
@@ -129,7 +170,17 @@ static void wola_make_window(void)
     for (int t = 0; t < WOLA_FFT_SIZE; t++)
     {
         const float32_t x = 2.0f * PI * (float32_t) t / (float32_t) WOLA_FFT_SIZE;
+#ifdef WOLA_WINDOW_HANN
+        // The periodic Hann. Its argument over the Blackman is in the seam, not the window: at a
+        // half-frame overlap w[t] + w[t+H] is exactly 1 by identity, so the synthesis division the
+        // Blackman needs (see wola_high_prio_body) does not exist. Whether that trade - 512 fewer
+        // divisions per frame against whatever the shallower window costs in rejection - is worth
+        // taking is not an argument but a measurement, and the probe grades both (WOLA_WINDOW_HANN).
+        wob.window[t] = 0.5f - 0.5f * arm_cos_f32(x);
+#else
+        // Blackman: the deeper window, and the reason a synthesis division exists at all.
         wob.window[t] = 0.42f - 0.5f * arm_cos_f32(x) + 0.08f * arm_cos_f32(2.0f * x);
+#endif
     }
     wola_window_made = true;
 }
@@ -149,11 +200,12 @@ static void wola_make_mask(float32_t low_hz, float32_t high_hz, float32_t sample
     for (int k = 0; k < WOLA_FFT_SIZE; k++)
     {
         // the bin's frequency as the transform means it, from -rate/2 to +rate/2: a wanted band below
-        // zero is the same test as one above it, on the other half of the bins
+        // zero is the same test as one above it, on the other half of the bins, so one comparison
+        // serves both sides and no mirroring is done here
         const float32_t f = ((float32_t) k <= (float32_t) WOLA_FFT_SIZE / 2.0f)
                           ? (float32_t) k * bin_hz
                           : ((float32_t) k - (float32_t) WOLA_FFT_SIZE) * bin_hz;
-        const bool keep = (from >= 0.0f) ? (f >= from && f <= to) : (f >= from && f <= to);
+        const bool keep = (f >= from && f <= to);
         wob.mask[2 * k]     = keep ? 1.0f : 0.0f;
         wob.mask[2 * k + 1] = 0.0f;
     }
@@ -194,8 +246,9 @@ static void wola_set_filter_path_body(float32_t width_hz, float32_t offset_hz, b
  * The block bookkeeping is the whole difficulty of a 50 % WOLA, so it is written once and concretely.
  * Frame k transforms blocks k and k+1 together, so it cannot be taken until k+1 has arrived - which is
  * why the audio of block k is only finished once frame k has been inverted, one block after block k
- * itself.  The interrupt queues block n, takes frame n-2 if the thread has finished the last one, and
- * hands block n-2 back if the thread has finished it.  Nothing is transformed here; what is done here
+ * itself.  The interrupt queues block n, makes the frame that covers blocks n-1 and n if the worker
+ * is free, and hands block n-1 back once that frame is inverted - always one block behind the
+ * newest.  Nothing is transformed here; what is done here
  * is the analysis window, which the thread would otherwise have to be trusted with.
  */
 static uint16_t wola_input_body(const float32_t* i, const float32_t* q, uint16_t count)
@@ -221,21 +274,22 @@ static uint16_t wola_input_body(const float32_t* i, const float32_t* q, uint16_t
         return count;           // this block is not whole yet
     }
     wola_filled = 0;
-    // Two counters, and keeping them apart is what makes a slow worker recoverable.  The block just
-    // filled occupies its ring slot whether or not a frame can be made from it, so the ring position
-    // always advances.  The frame index only advances when a frame is really made, because Output()
-    // hands blocks back by that same index: counting a frame the worker refused would put the two
-    // ends permanently one block apart, heard as audio that pulses or drops out until a restart.
+    // The ring position advances with every block whether or not a frame can be made from it, and
+    // is why the ring of three can never overrun: the next frame is always made from the two most
+    // recent blocks, so the only slot a stall can overwrite while a frame is pending is one whose
+    // block is already inside the pending product.  A frame the worker was too busy to take is
+    // simply never made - its two blocks are skipped and come out as silence on the other side of
+    // the seam, which is the degradation Output() is written to answer with.
     wola_blocks_filled++;
     if (wola_blocks_filled < 2 || wola_product_valid)
     {
         return count;           // nothing to transform yet, or the worker is a block behind
     }
-    const uint32_t n = wola_frames_made++;
-    // Frame n-2 is blocks n-2 and n-1, in that time order: the older block under the rising half of
-    // the Blackman and the newer under the falling half.  Getting this order backwards is the one
+    // The frame covers blocks B-2 and B-1, in that time order: the older block under the rising half
+    // of the Blackman and the newer under the falling half.  Getting this order backwards is the one
     // mistake that produces a plausible-looking filter with a comb in it.
-    const float32_t* const older = wola_raw[(wola_blocks_filled - 2) % 3];
+    const uint32_t older_block = wola_blocks_filled - 2;
+    const float32_t* const older = wola_raw[older_block % 3];
     const float32_t* const newer = wola_raw[(wola_blocks_filled - 1) % 3];
     float32_t* const f = wola_product;
     for (int t = 0; t < WOLA_HOP; t++)
@@ -249,7 +303,13 @@ static uint16_t wola_input_body(const float32_t* i, const float32_t* q, uint16_t
     }
     arm_cfft_f32(&WOLA_CFFT_INSTANCE, f, 0, 8);                 // forward, natural order
     arm_cmplx_mult_cmplx_f32(f, wob.mask, f, WOLA_FFT_SIZE);    // keep one sideband
-    wola_product_frame = n - 2;
+    // The frame is labelled by the older block it covers, which is the block its inverse finishes:
+    // the thread's finished-block count becomes older_block + 1, and Output() hands blocks back while
+    // the interrupt's played count is below it.  Labelling by a frame counter instead once wrapped
+    // here on the first frame (0u - 2), which pinned the count at 0xFFFFFFFF, made the silence gate
+    // unreachable for the life of the stream, and turned a starved worker into a repeating block
+    // that wola_stat_dropped could not see.
+    wola_product_frame = older_block;
     wola_product_valid = true;
     return count;
 }
@@ -310,12 +370,17 @@ static void wola_high_prio_body(void)
     // the noise this filter used to make.  Blackman is why a division is needed at all: at 50 %
     // overlap w[t] + w[t+H] is not 1, it ripples between 0.68 and 1.  The window is periodic
     // (2*pi*t/N, not N-1), so w[0] + w[H] is exactly 1 and the division is never by zero.
+#ifndef WOLA_WINDOW_HANN
     for (int t = 0; t < WOLA_FFT_SIZE; t++)
     {
         const float32_t scale = 1.0f / (wob.window[t] + wob.window[(t + WOLA_HOP) % WOLA_FFT_SIZE]);
         f[2 * t]     *= scale;
         f[2 * t + 1] *= scale;
     }
+#endif
+    // WOLA_WINDOW_HANN needs no pass at all: its own halves sum to 1, so syn[t] is 1 everywhere and
+    // the transform output already is the synthesis. That is the 512 divisions per frame the build
+    // choice buys or forgoes; the probe prices what each window rejects.
     // Overlap-add, the one place the halves can be confused.  Frame k's first half belongs to block k,
     // whose second half the previous pass saved; frame k's second half belongs to block k+1 and is
     // saved for the next pass.  Both halves are windowed with their own offset (n and n+H).

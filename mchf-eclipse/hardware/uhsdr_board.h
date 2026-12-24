@@ -590,7 +590,12 @@ typedef struct TransceiverState
     uint8_t	tune_power_level;		// TX power in antenna tuning function
     uint8_t	power_temp;				// temporary tx power if tune is different from actual tx power
     uint8_t	cat_band_index;			// buffered bandindex before first CAT command arrived
+    uint8_t	cat_protocol;	// which CAT identity this radio answers as (CatProtocol_t);
+                                        // FT-817 by default, see cat_kenwood.h for the others
     uint8_t	xlat;					// CAT <> IQ-Audio
+
+    uint16_t	conv_cut_low_hz;	// audio trimmed from the convolution band's low edge, 0 = the path as designed
+    uint16_t	conv_cut_high_hz;	// audio trimmed from the convolution band's high edge, 0 = the path as designed
 
 //    bool	dBm_Hz_Test;			// for testing only
 //    uint32_t	dBm_count;				// timer for calculating RX dBm

@@ -103,12 +103,60 @@ void float2fixedstr(char* buf, int maxchar, float32_t f, uint16_t digitsBefore, 
 #include "audio_management.h"
 #include "ui_driver.h"
 #include "cat_driver.h"
+#include "cat_kenwood.h"
 
 // CW generation
 #include "cw_gen.h"
 
 
 // returns true if the value was changed in its value!
+// uint16 fields live in the configuration storage one word at a time, so they get their own stepper
+// rather than borrowing the uint32 one at a half-word pointer.
+static bool UiDriverMenuItemChangeUInt16(int var, MenuProcessingMode_t mode, volatile uint16_t* val_ptr,uint16_t val_min,uint16_t val_max, uint16_t val_default, uint16_t increment)
+{
+    uint16_t old_val = *val_ptr;
+    if(var >= 1)	 	// setting increase?
+    {
+        ts.menu_var_changed = 1;	// indicate that a change has occurred
+        if (*val_ptr < val_max)
+        {
+            (*val_ptr)+= increment;
+        }
+        if (*val_ptr > val_max)
+        {
+            *val_ptr = val_max;
+        }
+    }
+    else if (var <= -1)	// setting decrease?
+    {
+        ts.menu_var_changed = 1;
+        if (*val_ptr > val_min)
+        {
+            (*val_ptr)-= increment;
+        }
+        if(*val_ptr < val_min)
+        {
+            *val_ptr = val_min;
+        }
+    }
+    if(*val_ptr > val_max)
+    {
+        ts.menu_var_changed = 1;
+        *val_ptr = val_max;
+    }
+    if(*val_ptr < val_min)
+    {
+        ts.menu_var_changed = 1;
+        *val_ptr = val_min;
+    }
+    if(mode == MENU_PROCESS_VALUE_SETDEFAULT)
+    {
+        ts.menu_var_changed = 1;
+        *val_ptr = val_default;
+    }
+    return old_val != *val_ptr;
+}
+
 bool __attribute__ ((noinline)) UiDriverMenuItemChangeUInt8(int var, MenuProcessingMode_t mode, volatile uint8_t* val_ptr,uint8_t val_min,uint8_t val_max, uint8_t val_default, uint8_t increment)
 {
     uint8_t old_val = *val_ptr;
@@ -4338,6 +4386,39 @@ void UiMenu_UpdateItem(uint16_t select, MenuProcessingMode_t mode, int pos, int 
         // uint8_t variant, not ...EnableOnOffBool - see the note at the swrm.pwr_meter_disp call: this
         // field is a ConfigEntry_UInt8 in ui_configuration.c.
         var_change = UiDriverMenuItemChangeEnableOnOff(var, mode, &ts.enable_ptt_rts,0,options,&clr);
+        break;
+
+    case CONFIG_CAT_PROTOCOL:
+        var_change = UiDriverMenuItemChangeUInt8(var, mode, &ts.cat_protocol,
+                0,
+                CAT_PROTOCOL_NUM-1,
+                CAT_PROTOCOL_FT817,
+                1);
+        switch(ts.cat_protocol)
+        {
+        case CAT_PROTOCOL_K3:    txt_ptr = "K3";    break;
+        case CAT_PROTOCOL_TS590: txt_ptr = "TS590"; break;
+        case CAT_PROTOCOL_TS2000:txt_ptr = "TS2000";break;
+        default:                 txt_ptr = "FT817"; break;
+        }
+        break;
+
+    case CONFIG_CONV_CUT_LOW:
+        var_change = UiDriverMenuItemChangeUInt16(var, mode, &ts.conv_cut_low_hz,
+                0,
+                2000,
+                0,
+                50);
+        txt_ptr = NULL;     // the number speaks: hertz trimmed off the band's low edge
+        break;
+
+    case CONFIG_CONV_CUT_HIGH:
+        var_change = UiDriverMenuItemChangeUInt16(var, mode, &ts.conv_cut_high_hz,
+                0,
+                3000,
+                0,
+                50);
+        txt_ptr = NULL;
         break;
 
     case MENU_DEBUG_OSC_SI5351_PLLRESET:

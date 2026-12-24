@@ -4,13 +4,12 @@
 #ifndef DIGI_BENCH_UI_DRIVER_H
 #define DIGI_BENCH_UI_DRIVER_H
 #include <stdint.h>
+#include "uhsdr_board.h"
 
-typedef struct
-{
-    uint8_t rtty_cwi;   // 1 = reverse sideband (space and mark swapped)
-} bench_ts_t;
-
-extern bench_ts_t ts;
+// the real header declares the radio's state through uhsdr_board.h, whose shim stand-in owns
+// TransceiverState; the RTTY modem only touches rtty_cwi of it, the CAT bench the rest
+extern TransceiverState ts;
 
 void UiDriver_TextMsgPutChar(char ch);
+void UiDriver_UpdateDisplayAfterParamChange(void);
 #endif

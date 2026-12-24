@@ -746,7 +746,12 @@ bool RadioManagement_ChangeFrequency(bool force_update, uint32_t dial_freq,uint8
 
                 if((iq_band_now != iq_band_last) || (ts.filter_band != iq_filter_band_last))
                 {
-                    AudioDriver_ResetRxIqCorrection();
+                    // The corrector keeps a session memory per (band, RF filter bank): the pair the
+                    // outgoing front end learned is remembered if it saw enough signal, and the
+                    // incoming one is warm-started from its own memory instead of unity - so a band
+                    // revisited after a quiet hour is still corrected, and a first visit is not.
+                    AudioDriver_IqCorrectionBandChange(iq_band_last, iq_filter_band_last,
+                                                       iq_band_now, ts.filter_band);
                     iq_band_last = iq_band_now;
                     iq_filter_band_last = ts.filter_band;
                 }

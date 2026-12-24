@@ -37,6 +37,10 @@
 #ifdef USE_OLIVIA_PROCESSOR
 #include "../../digi/olivia_rx.h" // OL_RX_BASE_HZ and OL_RX_SPACING_HZ, for the mode markers
 #endif
+
+#ifdef SPECTRUM_MEASURE
+#include "profiling.h"             // profileCycleCount_get, the DWT cycle counter WOLA_MEASURE uses
+#endif
 /*
 #if defined(USE_DISP_480_320) || defined(USE_EXPERIMENTAL_MULTIRES)
 #define USE_DISP_480_320_SPEC
@@ -194,6 +198,42 @@ const pos_spectrum_display_t* pos_spectrum = &pos_spectrum_set[0];
 // ------------------------------------------------
 // Spectrum display public
 SpectrumDisplay  __MCHF_SPECIALMEM       sd;
+
+/* The waterfall pixel buffer and its per-line centre frequencies, out of SpectrumDisplay and out of
+ * CCM. sd carries __MCHF_SPECIALMEM, so anything inside it lives in the 64 kB core-coupled memory;
+ * these two arrays were 20.5 kB of the 34 kB sd occupied there, and neither is touched by the audio
+ * interrupt - the ISR writes only sd.FFT_RingBuffer - so the placement spent the scarcest memory on
+ * the least contended data. In ordinary SRAM they free that space for the WOLA filter state, which
+ * is what the interrupt and the worker actually fight the DMA for. The UI loop reads and writes
+ * them once per drawn line, which is a rate the main loop has headroom for. */
+static uint8_t  waterfall_mem[(WATERFALL_HEIGHT+10)*256];       // circular buffer used for storing waterfall data
+static uint32_t waterfall_frequencies[WATERFALL_HEIGHT+10];     // centre frequency of each stored line
+
+#ifdef SPECTRUM_MEASURE
+/* What one spectrum frame costs on the real hardware, in DWT cycles - the same question WOLA_MEASURE
+ * asks of the audio filter. UiSpectrum_RedrawSpectrum() spreads a frame over UI passes as a state
+ * machine (0: ring copy + window, 1: the FFT, 2: magnitudes, 3: the averaging path and dBm), so each
+ * step gets its own peak, and the FFT a "last" as well: the decision the measurement exists for -
+ * frame rate against FFT size - is made by comparing spec_meas_fft_cyc_max with the sum of the other
+ * three, which is why the transform's share is the number to watch and not any single step in
+ * isolation. Peaks are since boot; there is no reset event, a filter path has one and a display
+ * frame does not. Build with -DSPECTRUM_MEASURE in CONFIGFLAGS, read the counters on the radio,
+ * ship without it: the cost when off is three empty macros. */
+volatile uint32_t spec_meas_win_cyc_max;     // state 0: ring copy + window function
+volatile uint32_t spec_meas_fft_cyc_max;     // state 1: arm_cfft_f32, the transform
+volatile uint32_t spec_meas_mag_cyc_max;     // state 2: arm_cmplx_mag_f32
+volatile uint32_t spec_meas_avg_cyc_max;     // state 3: averaging passes + UiSpectrum_CalculateDBm
+volatile uint32_t spec_meas_fft_cyc_last;    // the most recent FFT pass
+
+static uint32_t spec_meas_t0;
+#define SPEC_MEAS_START()        spec_meas_t0 = profileCycleCount_get()
+#define SPEC_MEAS_PEAK(var)      do { const uint32_t d = profileCycleCount_get() - spec_meas_t0; if (d > (var)) { (var) = d; } } while (0)
+#define SPEC_MEAS_FFT_LAST()     spec_meas_fft_cyc_last = profileCycleCount_get() - spec_meas_t0
+#else
+#define SPEC_MEAS_START()
+#define SPEC_MEAS_PEAK(var)
+#define SPEC_MEAS_FFT_LAST()
+#endif
 // this data structure is now located in the Core Connected Memory of the STM32F4
 // this is highly hardware specific code. This data structure nicely fills the 64k with roughly 60k.
 // If this data structure is being changed,  be aware of the 64k limit. See linker script arm-gcc-link.ld
@@ -1077,16 +1117,16 @@ static void UiSpectrum_InitSpectrumDisplayData()
     // now make sure we fit in
     // please note, this works only if we have enough memory for have the lines
     // otherwise we will reduce size of displayed waterfall
-    if((sd.wfall_size * slayout.scope.w) > sizeof(sd.waterfall))
+    if((sd.wfall_size * slayout.scope.w) > sizeof(waterfall_mem))
     {
         //sd.doubleWaterfallLine = 1;
 
 
-        if (sd.wfall_size/2 * slayout.scope.w > sizeof(sd.waterfall))
+        if (sd.wfall_size/2 * slayout.scope.w > sizeof(waterfall_mem))
         {
             // we caculate how many lines we can do with the amount of memory
             // and adjust displayed line count accordingly.
-            sd.wfall_size = sizeof(sd.waterfall)/(slayout.scope.w);
+            sd.wfall_size = sizeof(waterfall_mem)/(slayout.scope.w);
             // FIXME: Notify user of issue
             // if memory is too small even with doubled
             // lines
@@ -1124,9 +1164,9 @@ static void UiSpectrum_InitSpectrumDisplayData()
 
 void UiSpectrum_WaterfallClearData()
 {
-    // this assume sd.watefall being an array, not a pointer to one!
-    memset(sd.waterfall,0, sizeof(sd.waterfall));
-    memset(sd.waterfall_frequencies,0,sizeof(sd.waterfall_frequencies));
+    // this assume waterfall_mem being an array, not a pointer to one!
+    memset(waterfall_mem,0, sizeof(waterfall_mem));
+    memset(waterfall_frequencies,0,sizeof(waterfall_frequencies));
 }
 
 
@@ -1331,7 +1371,7 @@ static void UiSpectrum_DrawWaterfall()
 
     // After the above manipulation, clip the result to make sure that it is within the range of the palette table
     //for(uint16_t i = 0; i < sd.spec_len; i++)
-    uint8_t  * const waterfallline_ptr = &sd.waterfall[sd.wfall_line*slayout.wfall.w];
+    uint8_t  * const waterfallline_ptr = &waterfall_mem[sd.wfall_line*slayout.wfall.w];
 
     for(uint16_t i = 0; i < slayout.wfall.w; i++)
     {
@@ -1343,7 +1383,7 @@ static void UiSpectrum_DrawWaterfall()
         waterfallline_ptr[i] = sd.FFT_Samples[i]; // save the manipulated value in the circular waterfall buffer
     }
 
-    sd.waterfall_frequencies[sd.wfall_line] = sd.FFT_frequency;
+    waterfall_frequencies[sd.wfall_line] = sd.FFT_frequency;
     static uint8_t doubleLineStart=0;
 
 	// Draw lines from buffer
@@ -1383,10 +1423,10 @@ static void UiSpectrum_DrawWaterfall()
         // we update the display unless there is a ptt request, in this case we skip to the end.
         for(uint16_t lcnt = 0; ts.ptt_req == false && lcnt < slayout.wfall.h;)                 // set up counter for number of lines defining height of waterfall
         {
-            uint8_t  * const waterfallline_ptr = &sd.waterfall[lptr*slayout.wfall.w];
+            uint8_t  * const waterfallline_ptr = &waterfall_mem[lptr*slayout.wfall.w];
 
 
-            const int32_t line_center_hz = sd.waterfall_frequencies[lptr];
+            const int32_t line_center_hz = waterfall_frequencies[lptr];
 
             // if our old_center is lower than cur_center_hz -> find start idx in waterfall_line, end_idx is line end, and pad with black pixels;
             // if our old_center is higher than cur_center_hz -> find start pixel x in end_idx is line end, first pad with black pixels until this point and then use pixel buffer;
@@ -1576,6 +1616,7 @@ static void UiSpectrum_RedrawSpectrum()
     switch(sd.state)
     {
     case 0:
+        SPEC_MEAS_START();
         sd.reading_ringbuffer = true;
         __DSB();
         // we make sure the interrupt sees this variable value by ensure all memory operations have been done
@@ -1597,18 +1638,24 @@ static void UiSpectrum_RedrawSpectrum()
     	// for the SNAP carrier function
     	UiSpectrum_FFTWindowFunction(FFT_WINDOW_HANN);
 
+        SPEC_MEAS_PEAK(spec_meas_win_cyc_max);
         sd.state++;
         break;
     case 1:		// Do FFT and calculate complex magnitude
     {
+        SPEC_MEAS_START();
         arm_cfft_f32(sd.cfft_instance, sd.FFT_Samples,0,1);	// Do FFT
+        SPEC_MEAS_PEAK(spec_meas_fft_cyc_max);
+        SPEC_MEAS_FFT_LAST();
         sd.state++;
         break;
     }
     case 2:
     {
+        SPEC_MEAS_START();
         // Calculate magnitude
         arm_cmplx_mag_f32( sd.FFT_Samples, sd.FFT_MagData ,sd.spec_len);
+        SPEC_MEAS_PEAK(spec_meas_mag_cyc_max);
         // FIXME:
 
         // just for debugging purposes
@@ -1652,6 +1699,7 @@ static void UiSpectrum_RedrawSpectrum()
     //  Low-pass filter amplitude magnitude data
     case 3:
     {
+    	SPEC_MEAS_START();
     	float32_t filt_factor = 1/(float)ts.spectrum_filter;		// use stored filter setting inverted to allow multiplication
         arm_scale_f32(sd.FFT_AVGData, filt_factor, sd.FFT_Samples, sd.spec_len);	// get scaled version of previous data
         arm_sub_f32(sd.FFT_AVGData, sd.FFT_Samples, sd.FFT_AVGData, sd.spec_len);	// subtract scaled information from old, average data
@@ -1667,6 +1715,7 @@ static void UiSpectrum_RedrawSpectrum()
         }
 
         UiSpectrum_CalculateDBm();
+        SPEC_MEAS_PEAK(spec_meas_avg_cyc_max);
 
         if (is_RedrawActive)
         {   //continue if there is no objection to display spectrum or waterfall

@@ -39,6 +39,7 @@ drivers/ui/radio_management.c \
 drivers/ui/ui_configuration.c \
 drivers/ui/ui_driver.c \
 drivers/cat/cat_driver.c \
+drivers/cat/cat_kenwood.c \
 drivers/audio/softdds/dds_table.c \
 drivers/audio/softdds/softdds.c \
 drivers/audio/filters/fir_rx_decimate_4.c \

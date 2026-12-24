@@ -79,8 +79,15 @@ typedef struct {
 // would notice while tuning.  support/digi/convolution_probe.c checks the table itself.
 #ifdef USE_CONVOLUTION
 #ifndef CONVOLUTION_OFF_FOR_TEST
-// The three modes the partitioned convolution filter takes over. See the note above on the rates.
-#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW)
+// The modes the partitioned convolution filter takes over. See the note above on the rates.  DIGI
+// is here because everything downstream already treats it as USB: it picks its paths from the SSB
+// table, demodulates by the same real-part copy, and hands over the same 12 kHz blocks - it was
+// kept out of the first set only out of caution, and VARA in DIGI mode wants the same cheap
+// interrupt and the same brickwall audio band as voice.  AM and SAM are here because their demod
+// (one function, DemodSAM, for both) reads exactly the complex buffer the convolution writes back,
+// and their paths decimate - what they need from this chain that the others do not is the carrier
+// at DC, which is the low cut's business, see AudioDriver_ConvolutionSetLowCut().
+#define CONVOLUTION_USED_FOR(mode)  ((mode) == DEMOD_USB || (mode) == DEMOD_LSB || (mode) == DEMOD_CW || (mode) == DEMOD_DIGI || (mode) == DEMOD_AM || (mode) == DEMOD_SAM)
 #else
 // Diagnostic build switch: compile the whole feature in - the sample rate, the block geometry, the
 // queue, the counters and the debug line all exactly as a shipping convolution image has them - and
@@ -189,6 +196,8 @@ typedef struct
     float32_t               teta3_old;
     float32_t               M_c1;
     float32_t               M_c2;
+    uint16_t                updates;    // blocks that moved the estimate since the last reset:
+                                        // what tells a remembered band's pair from a just-reset one
 } iq_correction_data_t;
 
 typedef  float32_t audio_block_t[AUDIO_BLOCK_SIZE];
@@ -712,7 +721,8 @@ extern lLMS leakyLMS;
 // Exports
 void AudioDriver_Init(void);
 void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr);
-void AudioDriver_ResetRxIqCorrection(void);
+void AudioDriver_IqCorrectionBandChange(uint32_t old_band, uint8_t old_filter,
+                                        uint32_t new_band, uint8_t new_filter);
 int32_t AudioDriver_GetTranslateFreq(void);
 void AudioDriver_SetSamPllParameters (void);
 

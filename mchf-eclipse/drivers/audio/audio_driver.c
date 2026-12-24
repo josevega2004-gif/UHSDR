@@ -724,21 +724,62 @@ static void AudioDriver_SetRxIqCorrection()
     adb.iq_corr.teta1_old = 0.0;
     adb.iq_corr.teta2_old = 0.0;
     adb.iq_corr.teta3_old = 0.0;
+    adb.iq_corr.updates = 0;
 }
 
-/**
- * @brief Forget the automatic I/Q corrector's learned coefficients.
- *
- * The automatic branch converges on one analogue front end's gain/phase mismatch, and
- * M_c1/M_c2 are a single global pair rather than a per-band table. Carrying them into a
- * different band or RF filter bank therefore applies the previous front end's correction
- * to the new one. Reset to unity when that happens; the loop re-learns from the new band's
- * own statistics whenever it carries signal, and a quiet band is left uncorrected instead
- * of being corrected with another band's coefficients.
- */
-void AudioDriver_ResetRxIqCorrection(void)
+// A per-band memory for the corrector, keyed by the two things that define one analogue front end:
+// the band's mode and the switched RF filter bank it was learned on. The automatic loop converges on
+// a pair of coefficients in tens of milliseconds of signal - and then throws them away at every band
+// change, because a single global pair cannot survive a different front end. A band revisited
+// therefore starts from unity and, if it is quiet, stays there: corrected for nothing, when its own
+// correction was known an hour ago. This table is the pair's memory - session only, no EEPROM, and
+// deliberately not a config version bump: the loop refines whatever it is given, so a warm start
+// needs no more persistence than the conversation it learned in.
+typedef struct
 {
+    float32_t M_c1;
+    float32_t M_c2;
+    uint16_t  updates;      // learning blocks the pair behind this entry saw, 0 = never learned
+} iq_band_corr_entry_t;
+
+#define IQ_CORR_BAND_SLOTS      (BAND_MODE_GEN + 1)
+#define IQ_CORR_FILTER_SLOTS    (COUPLING_MAX)
+// A pair is only remembered once the loop has had enough signal to be past its wildest early
+// estimates: teta moves at a 0.003 lowpass per accepted block, so the first tens of blocks are noise
+// dressed as statistics, and a pair remembered from those is a worse starting point than unity.
+#define IQ_CORR_WARM_UPDATES    128
+
+static iq_band_corr_entry_t iq_band_corr[IQ_CORR_BAND_SLOTS][IQ_CORR_FILTER_SLOTS];
+
+/**
+ * @brief Hand the corrector from one front end to the next: remember the old pair, warm-start the new.
+ *
+ * Called from the band-change path in RadioManagement_ChangeFrequency() with the outgoing and the
+ * incoming (band, RF filter bank) keys - the two things the analogue mismatch actually belongs to.
+ * The outgoing pair is remembered only if it learned on real signal; the incoming one is restored
+ * only if it is remembered warm, so a first visit and a remembered-but-suspect entry both fall back
+ * to the cold reset the single global pair used to get.
+ */
+void AudioDriver_IqCorrectionBandChange(uint32_t old_band, uint8_t old_filter,
+                                        uint32_t new_band, uint8_t new_filter)
+{
+    const bool old_known = (old_band < IQ_CORR_BAND_SLOTS) && (old_filter < IQ_CORR_FILTER_SLOTS);
+    const bool new_known = (new_band < IQ_CORR_BAND_SLOTS) && (new_filter < IQ_CORR_FILTER_SLOTS);
+
+    if (old_known && adb.iq_corr.updates >= IQ_CORR_WARM_UPDATES)
+    {
+        iq_band_corr[old_band][old_filter].M_c1    = adb.iq_corr.M_c1;
+        iq_band_corr[old_band][old_filter].M_c2    = adb.iq_corr.M_c2;
+        iq_band_corr[old_band][old_filter].updates = adb.iq_corr.updates;
+    }
+
     AudioDriver_SetRxIqCorrection();
+
+    if (new_known && iq_band_corr[new_band][new_filter].updates >= IQ_CORR_WARM_UPDATES)
+    {
+        adb.iq_corr.M_c1 = iq_band_corr[new_band][new_filter].M_c1;
+        adb.iq_corr.M_c2 = iq_band_corr[new_band][new_filter].M_c2;
+    }
 }
 
 
@@ -1229,7 +1270,8 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
     // cannot drift apart: a mask designed against 48 kHz and applied to 12 kHz samples moves the
     // passband rather than failing.  Both values are current here - ads.decimated_freq is assigned
     // above in this same function, from the filter path being installed.
-#define RX_FILTER_RATE  ((float32_t) ((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs) \
+#define RX_FILTER_RATE  ((float32_t) (((ts.filters_p->FIR_I_coeff_file == i_rx_new_coeffs) \
+        || dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM) \
         ? ads.decimated_freq : IQ_SAMPLE_RATE))
 
 #ifdef USE_CONVOLUTION
@@ -1255,17 +1297,61 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // that decimate are a property of the filter path, not of the mode name, and designing the
         // masks against 48 kHz while the blocks arrive at 12 kHz shifts the passband instead of
         // failing.  Both values are current here - ads.decimated_freq is assigned above in this
-        // same function, from the filter path that is being installed.
+        // same function, from the filter path that is being installed.  AM and SAM are added to the
+        // first clause because their paths carry their own coefficient tables (iq_rx_am_*), which
+        // the test above does not know, while the seam hands their blocks over decimated
+        // unconditionally - without them the masks would design at 48 kHz for blocks arriving at
+        // 24 kHz, the exact drift this rate exists to prevent.
         const float32_t conv_rate = RX_FILTER_RATE;
+        const float32_t path_width = (float32_t) FilterInfo[ts.filters_p->id].width;
+
+        // AM and SAM take the whole double sideband, [-W, W], and their demodulator is the reason:
+        // the envelope needs the carrier at DC, and DC on a band's edge is the worst place for it -
+        // the shifted-sinc design puts its half-gain point on the edge, so the carrier came out at
+        // half the audio gain and the demodulated depth doubled (am_probe measures it: second
+        // harmonic at -22.6 dB, the edge-carrier prediction exactly, and -154 dB once the band is
+        // two-sided).  Symmetric about DC the kernel comes out real, H(-f) = conj(H(f)), and the
+        // envelope of a real signal is exact.  The noise is the full double sideband's, which is
+        // what the Hilbert chain these modes ran before admitted too; the edges are just brickwall
+        // now.  SAM's PLL locks to the carrier this band hands it.  The high cut is the one edge
+        // these modes can trim; the low cut is not applied here however the menu reads, because no
+        // cut at DC survives the carrier.
+        if (dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM)
+        {
+            AudioDriver_ConvolutionSetFilterBand(-path_width,
+                                                  path_width - (float32_t) ts.conv_cut_high_hz, false,
+                                                  conv_rate);
+        }
+        else
+        {
 
         // The band is the filter path's: its width around its centre, not 0..width.  A 500 Hz CW
         // path is centred on the sidetone pitch, and the path's IIR, which still runs after this
         // filter, is centred there too.  The sideband is a property of the filter rather than of a
         // later sum: USB and CW-U above zero, LSB and CW-L below, by the predicate the receiver
         // uses further down for its i+q / i-q choice.
-        AudioDriver_ConvolutionSetFilterPath((float32_t) FilterInfo[ts.filters_p->id].width,
-                                             (float32_t) ts.filters_p->offset,
-                                             RadioManagement_LSBActive(dmod_mode), conv_rate);
+        //
+        // The operator's cuts trim the band's AUDIO edges: low from below, high from above, in hertz
+        // off the path as designed, and the module's own low floor still applies.  This is the
+        // passband tuning the SL/SH commands move over CAT.  The low cut wins if the two would
+        // cross: the high edge is clamped to keep two hundred hertz of audio.  The narrow test
+        // reads the path's own low edge, pre-cut, exactly as the path wrapper computes it.
+        const float32_t centre = ts.filters_p->offset > 0.0f ? (float32_t) ts.filters_p->offset : path_width / 2.0f;
+        const bool narrow = (centre - path_width / 2.0f - CONVOLUTION_LOW_CUT_HZ) > 1.0f;
+        float32_t low_edge = centre - path_width / 2.0f + (float32_t) ts.conv_cut_low_hz;
+        float32_t high_edge = centre + path_width / 2.0f - (float32_t) ts.conv_cut_high_hz;
+        if (low_edge < CONVOLUTION_LOW_CUT_HZ)
+        {
+            low_edge = CONVOLUTION_LOW_CUT_HZ;
+        }
+        if (high_edge - low_edge < 200.0f)
+        {
+            high_edge = low_edge + 200.0f;
+        }
+        const bool lsb_active = RadioManagement_LSBActive(dmod_mode);
+        AudioDriver_ConvolutionSetFilterBand(lsb_active ? -high_edge : low_edge,
+                                             lsb_active ? -low_edge : high_edge, narrow, conv_rate);
+        }
     }
 #endif
 #ifdef USE_WOLA_FILTER
@@ -2461,6 +2547,10 @@ static void AudioDriver_RxHandleIqCorrection(float32_t* i_buffer, float32_t* q_b
             adb.iq_corr.teta1_old = adb.iq_corr.teta1;
             adb.iq_corr.teta2_old = adb.iq_corr.teta2;
             adb.iq_corr.teta3_old = adb.iq_corr.teta3;
+            if (adb.iq_corr.updates < 0xFFFFu)     // how much signal the pair has seen, for the
+            {                                      // per-band memory that outlives the band change
+                adb.iq_corr.updates++;
+            }
         }
         adb.iq_corr.teta1 = 0.0;
         adb.iq_corr.teta2 = 0.0;
