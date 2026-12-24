@@ -314,6 +314,17 @@ jobs:
         working-directory: mchf-eclipse
         run: make -C support/digi cat-check
 
+      # The AM and SAM chains share one demodulator, and the carrier they demodulate around sits at
+      # DC - which is the mask designer's own edge when the band reaches zero, and on it the design
+      # puts its half-gain point. am_probe drives a broadcast signal through the real masks on the
+      # host: the carrier against both low cuts, the mirrored sideband, and the envelope's harmonic
+      # table against modulation depth for the one-sided and the double-sideband band. It fails if
+      # the carrier's gain or the envelope's exactness regress, so the band a mode is handed stays
+      # measured. It needs no radio, no USB stack and no ARM toolchain.
+      - name: Measure the AM and SAM bands through their demodulator
+        working-directory: mchf-eclipse
+        run: make -C support/digi am-probe
+
       # The filters' and the modes' records cite the benches that measured them, by path. A citation
       # to a file this tree does not carry is a measurement nobody can repeat (the WOLA figures once
       # shipped citing a probe that lived on another branch), and it compiles fine either way, so

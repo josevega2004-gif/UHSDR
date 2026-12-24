@@ -216,6 +216,43 @@ static void kenwood_set_nr(const char* arg)
     }
 }
 
+// SL/SH, the DSP filter's passband edges, as the TS-590 family spells them: a two digit value in
+// fixed steps - SL is low cut in 50 Hz steps (0 to 2000 Hz), SH high cut in 100 Hz steps (0 to
+// 3000 Hz) - written straight into the same stored values the menu trims from.  The chain picks
+// them up on the next pass through AudioDriver_SetProcessingChain().  In AM and SAM the low cut
+// is stored but not applied: the carrier at DC is the envelope's information.
+static void kenwood_set_cut(const char* arg, bool high)
+{
+    long v = atoi(arg);
+    if (high)
+    {
+        v = (v * 100 > 3000) ? 30 : v;      // the field clamps on a config load, not on a CAT write
+        ts.conv_cut_high_hz = (uint16_t) (v * 100);
+    }
+    else
+    {
+        v = (v * 50 > 2000) ? 40 : v;
+        ts.conv_cut_low_hz = (uint16_t) (v * 50);
+    }
+    // the band is rebuilt now, the same pass a filter change gets, so the cut is heard immediately
+    AudioDriver_SetProcessingChain(ts.dmod_mode, false);
+    UiDriver_UpdateDisplayAfterParamChange();
+}
+
+static void kenwood_read_cut(bool high)
+{
+    char resp[10];
+    if (high)
+    {
+        snprintf(resp, sizeof(resp), "SH%02ld;", (long)(ts.conv_cut_high_hz / 100));
+    }
+    else
+    {
+        snprintf(resp, sizeof(resp), "SL%02ld;", (long)(ts.conv_cut_low_hz / 50));
+    }
+    kenwood_reply(resp);
+}
+
 static void kenwood_read_nr(void)
 {
     kenwood_reply((ts.dsp.active & DSP_NR_ENABLE) ? "NR1;" : "NR0;");
@@ -406,6 +443,14 @@ static void kenwood_dispatch(const char* cmd)
     else if (strncmp(cmd, "FW", nlen) == 0)
     {
         if (*arg) { kenwood_set_fw(arg); } else { kenwood_read_fw(); }
+    }
+    else if (strncmp(cmd, "SL", nlen) == 0)
+    {
+        if (*arg) { kenwood_set_cut(arg, false); } else { kenwood_read_cut(false); }
+    }
+    else if (strncmp(cmd, "SH", nlen) == 0)
+    {
+        if (*arg) { kenwood_set_cut(arg, true); } else { kenwood_read_cut(true); }
     }
     else if (strncmp(cmd, "SM", nlen) == 0)
     {

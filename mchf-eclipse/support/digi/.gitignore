@@ -16,3 +16,5 @@ filter_paths.gen.c
 # the WOLA probe, and the transform size it was last built with, for the same reason
 wola_probe
 .wola_defs
+am_probe
+am-probe

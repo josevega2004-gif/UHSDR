@@ -1255,7 +1255,7 @@ if legacy_free != sorted(LEGACY_FREE_WORDS):
 # 92418c08 carry the same marker over two different maps. That survived only because
 # UiConfiguration_FilterMapNotStoredYet() tells the two layouts apart by probing the new block.
 # -----------------------------------------------------------------------------------------------
-BASELINE_LAYOUT_FIRST_UNUSED = 423
+BASELINE_LAYOUT_FIRST_UNUSED = 425
 
 # One entry per (marker, map shape) pair that radios in the field can be holding: the value
 # EEPROM_CONFIG_LAYOUT_VERSION held in that build, and the digest of the id -> word map that build

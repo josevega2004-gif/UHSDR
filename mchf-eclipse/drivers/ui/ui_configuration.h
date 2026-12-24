@@ -670,9 +670,11 @@ uint16_t    UiConfiguration_SaveEepromValues(void);
 #define EEPROM_RX_IQ_10M_UP_GAIN_BALANCE            420
 #define EEPROM_RX_IQ_10M_UP_PHASE_BALANCE           421
 #define EEPROM_CAT_PROTOCOL                         422     // which CAT identity the radio answers as
+#define EEPROM_CONV_CUT_LOW                         423     // audio trimmed from the conv band's low edge, Hz
+#define EEPROM_CONV_CUT_HIGH                        424     // audio trimmed from the conv band's high edge, Hz
 /* 390 was the first free word; the filter path memories moved here from 297, where they overlapped
  * the single value ids, so the number of entries the stored configuration covers grows with it. */
-#define EEPROM_FIRST_UNUSED                         423		// change this if new value ids are introduced, must be correct at any time
+#define EEPROM_FIRST_UNUSED                         425		// change this if new value ids are introduced, must be correct at any time
 // the CI configuration upgrade check (make config-upgrade-check) fails if an entry id is not
 // below this number, so a missing bump here cannot pass unnoticed
 

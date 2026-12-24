@@ -594,6 +594,9 @@ typedef struct TransceiverState
                                         // FT-817 by default, see cat_kenwood.h for the others
     uint8_t	xlat;					// CAT <> IQ-Audio
 
+    uint16_t	conv_cut_low_hz;	// audio trimmed from the convolution band's low edge, 0 = the path as designed
+    uint16_t	conv_cut_high_hz;	// audio trimmed from the convolution band's high edge, 0 = the path as designed
+
 //    bool	dBm_Hz_Test;			// for testing only
 //    uint32_t	dBm_count;				// timer for calculating RX dBm
     uint8_t 	display_dbm;			// display dbm or dbm/Hz or OFF

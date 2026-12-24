@@ -457,7 +457,7 @@ refs-check:
 	exit $$status
 
 clean:
-	rm -f digi_bench digi_bench-break-rx convolution_probe wola_probe *.o *.d *.wav *.pgm .convolution_defs .wola_defs filter_paths.gen.c
+	rm -f digi_bench digi_bench-break-rx convolution_probe wola_probe am_probe *.o *.d *.wav *.pgm .convolution_defs .wola_defs filter_paths.gen.c
 # fixtures/ is untouched on purpose: the on air recording is tracked, not a build product
 
 # The convolution probe compiles drivers/audio/audio_convolution.c as *text*, because the arrays that
@@ -517,7 +517,7 @@ convolution_probe: convolution_probe.o convolution_fft.o filter_paths.o $(FILTER
 # The AM probe: what the convolution chain does to a broadcast signal - the carrier against the
 # low cut, the envelope demod the radio runs, and the exalted-carrier second harmonic measured
 # against a double-sideband mask.  Same arrangement as the convolution probe, text include and all.
-am_probe: am_probe.o convolution_fft.o filter_paths.o $(FILTER_TABLE_OBJS)
+am-probe: am_probe.o convolution_fft.o filter_paths.o $(FILTER_TABLE_OBJS)
 	$(CC) $(LINKFLAGS) -o $@ $^ -lm
 
 am_probe.o: am_probe.c $(LIBDIR)/audio_convolution.c $(LIBDIR)/audio_convolution.h \

@@ -229,6 +229,22 @@ int main(void)
     reset_reply(); cat_line("NR1;NR;");
     expect_str("NR1 turns NR on", reply, "NR1;");
 
+    // --- SL / SH: the passband edges, in the TS-590 step units the manual spells ---------
+    ts.conv_cut_low_hz = 0; ts.conv_cut_high_hz = 0;
+    reset_reply(); cat_line("SL;");
+    expect_str("SL reads zero", reply, "SL00;");
+    reset_reply(); cat_line("SH;");
+    expect_str("SH reads zero", reply, "SH00;");
+    reset_reply(); cat_line("SL08;SL;");
+    expect_str("SL08 reads back", reply, "SL08;");
+    expect_int("SL08 is 400 Hz of low cut", ts.conv_cut_low_hz, 400);
+    expect_int("a SL set rebuilds the chain", chain_rebuilds >= 1, 1);
+    reset_reply(); cat_line("SH15;SH;");
+    expect_str("SH15 reads back", reply, "SH15;");
+    expect_int("SH15 is 1500 Hz of high cut", ts.conv_cut_high_hz, 1500);
+    reset_reply(); cat_line("SL99;");
+    expect_int("SL99 clamps to the field's own maximum", ts.conv_cut_low_hz, 2000);
+
     // --- FW: the bandwidth, walked the mode's own filter list -----------
     // the SSB-mode list is the SSBCW paths (300 Hz up to 1.8k) plus the SSB-only ones (2.5k up);
     // asking below everything clamps to the 300 Hz floor

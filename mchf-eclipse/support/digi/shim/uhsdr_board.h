@@ -63,6 +63,8 @@ typedef struct TransceiverState
     uint16_t flags1;
     uint8_t cat_protocol;
     uint8_t cat_band_index;
+    uint16_t conv_cut_low_hz;
+    uint16_t conv_cut_high_hz;
     struct { uint8_t band_mode; } *band;
     struct
     {

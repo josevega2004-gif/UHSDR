@@ -1303,6 +1303,7 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // unconditionally - without them the masks would design at 48 kHz for blocks arriving at
         // 24 kHz, the exact drift this rate exists to prevent.
         const float32_t conv_rate = RX_FILTER_RATE;
+        const float32_t path_width = (float32_t) FilterInfo[ts.filters_p->id].width;
 
         // AM and SAM take the whole double sideband, [-W, W], and their demodulator is the reason:
         // the envelope needs the carrier at DC, and DC on a band's edge is the worst place for it -
@@ -1312,11 +1313,13 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // two-sided).  Symmetric about DC the kernel comes out real, H(-f) = conj(H(f)), and the
         // envelope of a real signal is exact.  The noise is the full double sideband's, which is
         // what the Hilbert chain these modes ran before admitted too; the edges are just brickwall
-        // now.  SAM's PLL locks to the carrier this band hands it.
+        // now.  SAM's PLL locks to the carrier this band hands it.  The high cut is the one edge
+        // these modes can trim; the low cut is not applied here however the menu reads, because no
+        // cut at DC survives the carrier.
         if (dmod_mode == DEMOD_AM || dmod_mode == DEMOD_SAM)
         {
-            AudioDriver_ConvolutionSetFilterBand(-(float32_t) FilterInfo[ts.filters_p->id].width,
-                                                  (float32_t) FilterInfo[ts.filters_p->id].width, false,
+            AudioDriver_ConvolutionSetFilterBand(-path_width,
+                                                  path_width - (float32_t) ts.conv_cut_high_hz, false,
                                                   conv_rate);
         }
         else
@@ -1327,9 +1330,27 @@ void AudioDriver_SetProcessingChain(uint8_t dmod_mode, bool reset_dsp_nr)
         // filter, is centred there too.  The sideband is a property of the filter rather than of a
         // later sum: USB and CW-U above zero, LSB and CW-L below, by the predicate the receiver
         // uses further down for its i+q / i-q choice.
-        AudioDriver_ConvolutionSetFilterPath((float32_t) FilterInfo[ts.filters_p->id].width,
-                                             (float32_t) ts.filters_p->offset,
-                                             RadioManagement_LSBActive(dmod_mode), conv_rate);
+        //
+        // The operator's cuts trim the band's AUDIO edges: low from below, high from above, in hertz
+        // off the path as designed, and the module's own low floor still applies.  This is the
+        // passband tuning the SL/SH commands move over CAT.  The low cut wins if the two would
+        // cross: the high edge is clamped to keep two hundred hertz of audio.  The narrow test
+        // reads the path's own low edge, pre-cut, exactly as the path wrapper computes it.
+        const float32_t centre = ts.filters_p->offset > 0.0f ? (float32_t) ts.filters_p->offset : path_width / 2.0f;
+        const bool narrow = (centre - path_width / 2.0f - CONVOLUTION_LOW_CUT_HZ) > 1.0f;
+        float32_t low_edge = centre - path_width / 2.0f + (float32_t) ts.conv_cut_low_hz;
+        float32_t high_edge = centre + path_width / 2.0f - (float32_t) ts.conv_cut_high_hz;
+        if (low_edge < CONVOLUTION_LOW_CUT_HZ)
+        {
+            low_edge = CONVOLUTION_LOW_CUT_HZ;
+        }
+        if (high_edge - low_edge < 200.0f)
+        {
+            high_edge = low_edge + 200.0f;
+        }
+        const bool lsb_active = RadioManagement_LSBActive(dmod_mode);
+        AudioDriver_ConvolutionSetFilterBand(lsb_active ? -high_edge : low_edge,
+                                             lsb_active ? -low_edge : high_edge, narrow, conv_rate);
         }
     }
 #endif
